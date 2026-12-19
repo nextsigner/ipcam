@@ -2,6 +2,7 @@ import QtQuick
 import QtCore
 import QtMultimedia
 import Qt.labs.folderlistmodel
+import unik.UnikQProcess 1.0
 
 // Cámaras de un DVR por RTSP, con aviso cuando se mueve una persona o un vehículo. Se abre con Runik.
 // Con el celular vertical: la grilla y el menú. Acostado: solo las cámaras, y un toque agranda una.
@@ -25,7 +26,7 @@ Window {
     readonly property bool acostado: width > height
     readonly property bool enFrente: Qt.application.state === Qt.ApplicationActive
     readonly property bool hayDvr: cfg.ip !== ''
-    readonly property bool soloImagen: acostado && !conVozSiempre && hayDvr && (pagina === 'ver' || pagina === 'inicio' && !menuAcostado)
+    readonly property bool soloImagen: acostado && !conVozSiempre && hayDvr && acceso !== 'mal' && (pagina === 'ver' || pagina === 'inicio' && !menuAcostado)
 
     property bool listo: false                    // ya se sabe qué plugins hay: se pueden abrir las cámaras
     property bool conVision: false
@@ -175,6 +176,141 @@ Window {
     }
     function escribir(c) { campo = c; ir('escribir') }
 
+    // ---------- Entrar al DVR ----------
+    // Antes de abrir las cámaras se prueba una sola vez si el DVR acepta los datos. Muchos DVR bloquean al usuario
+    // por media hora después de unos pocos intentos con una clave equivocada, y acá serían 8 cámaras insistiendo.
+    property string acceso: ''                    // '', 'probando', 'ok' o 'mal'
+    property string motivo: ''
+    property string probado: ''                   // con qué datos se probó
+    property string formato: ''                   // cómo viene el video: H264, H265
+    property string ultimoError: ''               // lo último que dijo el reproductor
+    property int paso: 0                          // 1: sin clave, 2: con clave
+    property string recibido: ''
+    property string credencial: ''
+    readonly property bool editando: pagina === 'dvr' || pagina === 'escribir' && campo !== 'nombre'
+    readonly property string datos: [cfg.marca, cfg.ip, cfg.puerto, cfg.usuario, cfg.clave].join('\n')
+    readonly property bool paraProbar: listo && enFrente && hayDvr && !editando && datos !== probado
+    onParaProbarChanged: if (paraProbar) tProbar.restart()
+    onDatosChanged: { acceso = ''; motivo = ''; formato = ''; ultimoError = ''; nc.upkill(); tEspera.stop(); tOtra.stop(); otraVez = false }
+    Timer { id: tProbar; interval: 300; onTriggered: if (app.paraProbar) app.probar() }
+    // Sin contestar no hubo intento de entrar: se puede insistir. Con la clave rechazada, no.
+    Timer { id: tInsistir; interval: 20000; onTriggered: if (app.acceso === 'mal' && app.enFrente && !app.editando) app.probar() }
+    Timer { id: tEspera; interval: 9000; onTriggered: app.terminarPrueba(false, 'El DVR no contesta en ' + cfg.ip + ', puerto ' + cfg.puerto + '. Revisá la IP, el puerto y que el celular esté en el mismo Wi-Fi', app.paso !== 2) }
+    UnikQProcess {
+        id: nc
+        onLogDataChanged: app.llego(logData)
+        onFinished: {
+            app.ncAbierto = false
+            if (app.ncPendiente) app.lanzarNc()
+            else app.seCorto()
+        }
+    }
+    function recurso() {
+        return 'rtsp://' + cfg.ip + ':' + cfg.puerto + (marcas.find(function (x) { return x.n === cfg.marca }) || marcas[0]).f(1, false)
+    }
+    function probar() {
+        probado = datos
+        tInsistir.stop()
+        if (cfg.clave === '' || cfg.usuario === '') { terminarPrueba(false, 'Falta ' + (cfg.clave === '' ? 'la clave' : 'el usuario') + ' del DVR', false); return }
+        acceso = 'probando'
+        motivo = ''
+        credencial = ''
+        paso = 1
+        abrirNc()
+    }
+    property bool ncAbierto: false
+    property bool ncPendiente: false              // arranca cuando termine de cerrarse el anterior
+    function abrirNc() {
+        recibido = ''
+        if (ncAbierto) { ncPendiente = true; nc.upkill() }
+        else lanzarNc()
+    }
+    function lanzarNc() {
+        ncPendiente = false
+        if (acceso !== 'probando') return
+        tEspera.restart()
+        ncAbierto = nc.iniciar('/system/bin/nc', ['-w', '7', cfg.ip, '' + cfg.puerto])
+        if (ncAbierto) pedir()
+        else { ultimoError = 'no se pudo probar antes (nc)'; terminarPrueba(true, '', false) }
+    }
+    // Algunos DVR cortan después de pedir la clave: se abre otra conexión, una sola vez
+    Timer { id: tOtra; interval: 2500; onTriggered: app.reabrir() }
+    function pedir() {        // runWrite agrega el último salto de línea
+        nc.runWrite('DESCRIBE ' + recurso() + ' RTSP/1.0\r\nCSeq: ' + paso + '\r\nAccept: application/sdp\r\nUser-Agent: Runik\r\n'
+                    + (credencial !== '' ? 'Authorization: ' + credencial + '\r\n' : '') + '\r')
+    }
+    function llego(t) {
+        if (acceso !== 'probando' || ncPendiente) return
+        recibido += t
+        if (/^(nc|netcat|toybox):/m.test(recibido)) {
+            const no = /refused/i.test(recibido)
+            terminarPrueba(false, no ? 'Hay un equipo en ' + cfg.ip + ', pero el puerto ' + cfg.puerto + ' está cerrado. Revisá el puerto RTSP en el DVR'
+                                     : 'No se llega a ' + cfg.ip + '. Revisá la IP y que el celular esté en el mismo Wi-Fi que el DVR', true)
+            return
+        }
+        const fin = recibido.indexOf('\r\n\r\n')
+        if (fin < 0) return
+        const largo = /^Content-Length: *(\d+)/im.exec(recibido)
+        if (largo && recibido.length < fin + 4 + parseInt(largo[1])) return
+        const r = recibido
+        recibido = ''
+        const m = /^RTSP\/1\.\d (\d+) *([^\r\n]*)/.exec(r)
+        if (!m) { terminarPrueba(false, 'En el puerto ' + cfg.puerto + ' contesta otra cosa, no las cámaras. Tiene que ser el puerto RTSP, casi siempre 554', true); return }
+        const c = parseInt(m[1])
+        if (c === 401 && paso === 1) {
+            credencial = firmar(r)
+            if (credencial !== '') { paso = 2; tOtra.restart(); pedir(); return }
+        }
+        if (c === 401) { terminarPrueba(false, 'El DVR rechazó el usuario o la clave, o bloqueó al usuario por muchos intentos. Para desbloquearlo, esperá media hora o reinicialo. No se insiste solo', false); return }
+        if (c === 403) { terminarPrueba(false, 'El DVR no le da permiso al usuario ' + cfg.usuario + ' para ver las cámaras, o lo bloqueó. Código 403 ' + m[2], false); return }
+        const v = /^a=rtpmap:\d+ (H26\d)/im.exec(r)
+        formato = v ? v[1].toUpperCase() : ''
+        if (c !== 200) ultimoError = 'cámara 1: ' + c + ' ' + m[2]      // puede no estar conectada: que prueben las demás
+        terminarPrueba(true, '', false)
+    }
+    property bool otraVez: false
+    function reabrir() {
+        if (acceso !== 'probando' || paso !== 2 || recibido !== '' || otraVez) return
+        otraVez = true
+        abrirNc()
+    }
+    function seCorto() {
+        if (acceso !== 'probando') return
+        if (paso === 2 && !otraVez) reabrir()
+        else terminarPrueba(false, paso === 2 ? 'El DVR corta la conexión después de recibir la clave'
+                                              : 'No se puede entrar a ' + cfg.ip + ', puerto ' + cfg.puerto + '. Revisá los dos, y que el celular esté en el mismo Wi-Fi', paso !== 2)
+    }
+    function terminarPrueba(ok, porque, insistir) {
+        tEspera.stop()
+        tOtra.stop()
+        otraVez = false
+        acceso = ok ? 'ok' : 'mal'
+        motivo = porque
+        nc.upkill()
+        if (!ok) { leer(porque); if (insistir) tInsistir.restart() }
+    }
+    // La respuesta al pedido de clave del DVR (RFC 2617)
+    function firmar(r) {
+        const b = /^WWW-Authenticate: *Digest (.*)$/im.exec(r)
+        if (!b) return /^WWW-Authenticate: *Basic/im.test(r) ? 'Basic ' + Qt.btoa(cfg.usuario + ':' + cfg.clave) : ''
+        const v = function (k) { const x = new RegExp('(?:^|[ ,])' + k + '="?([^",\r]*)"?', 'i').exec(b[1]); return x ? x[1] : '' }
+        const a1 = Qt.md5(cfg.usuario + ':' + v('realm') + ':' + cfg.clave)
+        const a2 = Qt.md5('DESCRIBE:' + recurso())
+        const qop = /(^|[ ,"])auth($|[ ,"])/.test((/qop="([^"]*)"/i.exec(b[1]) || ['', ''])[1])
+        const resp = qop ? Qt.md5(a1 + ':' + v('nonce') + ':00000001:72756e696b:auth:' + a2) : Qt.md5(a1 + ':' + v('nonce') + ':' + a2)
+        return 'Digest username="' + cfg.usuario + '", realm="' + v('realm') + '", nonce="' + v('nonce') + '", uri="' + recurso() + '", response="' + resp + '"'
+             + (v('opaque') !== '' ? ', opaque="' + v('opaque') + '"' : '') + (qop ? ', qop=auth, nc=00000001, cnonce="72756e696b"' : '')
+    }
+    // Para la pantalla Estado: sin la clave
+    function estado() {
+        let n = 0
+        for (let i = 0; i < camaras.count; i++) if (camaras.itemAt(i) && camaras.itemAt(i).seVe) n++
+        return 'DVR ' + cfg.marca + ' en ' + cfg.ip + ', puerto ' + cfg.puerto + '. '
+             + (acceso === 'ok' ? 'Aceptó los datos. ' : acceso === 'probando' ? 'Probando. ' : motivo !== '' ? motivo + '. ' : 'Sin probar. ')
+             + (formato !== '' ? 'Video ' + formato + '. ' : '') + 'Cámaras con imagen: ' + n + ' de ' + cfg.cantidad + '. '
+             + (ultimoError !== '' ? 'Último error: ' + ultimoError + '. ' : '') + (conVision ? 'Plugin de visión listo.' : 'Sin plugin de visión.')
+    }
+
     // ---------- Vigilar ----------
     function alternarVigilar() {
         if (!conVision) { avisar(bajando ? 'Todavía se está descargando el plugin' : 'Para avisar falta el plugin ' + pluginVision + '. Está en Ajustes'); return }
@@ -199,7 +335,7 @@ Window {
     }
 
     // ---------- Una cámara en grande ----------
-    readonly property bool verGrande: pagina === 'ver' && enFrente && listo
+    readonly property bool verGrande: pagina === 'ver' && enFrente && acceso === 'ok'
     onVerGrandeChanged: abrirGrande()
     onActualChanged: if (verGrande) abrirGrande()
     function abrirGrande() {
@@ -313,8 +449,14 @@ Window {
                 mas('Descargar el plugin para avisar', function () { bajando = true; avisar('Descargando...'); plugins.instalar(pluginVision) })
             if (listo && !hayVideo && !bajando && typeof plugins !== 'undefined')
                 mas('Descargar el plugin de video, para ver mejor en grande', function () { bajando = true; avisar('Descargando. Son varias decenas de megas...'); plugins.instalar(pluginVideo) })
+            if (hayDvr) mas('Estado de la conexión', a('estado'))
             mas('Cómo se usa', a('ayuda'))
             return { texto: 'Ajustes', opciones: o, volver: a('inicio') }
+        }
+        if (pagina === 'estado') {
+            mas('Probar de nuevo', function () { probar(); leer('Probando') })
+            mas('Copiar este texto', function () { if (typeof clipboard !== 'undefined') clipboard.setText(estado()); leer('Copiado') })
+            return { texto: estado(), largo: true, opciones: o, volver: a('ajustes') }
         }
         if (pagina === 'dvr') {
             mas('Tipo: ' + cfg.marca, function () {
@@ -346,12 +488,13 @@ Window {
         if (!hayDvr) mas('Cargar los datos del DVR', a('dvr'))
         else {
             if (acostado && !conVozSiempre) mas('Ver las cámaras', function () { menuAcostado = false })
+            if (acceso === 'mal') mas('Probar de nuevo', function () { probar(); leer('Probando') })
             mas('Vigilar: ' + siNo(vigilando), alternarVigilar)
             mas('Ver una cámara', a('lista'))
             mas('Avisos', a('avisos'))
         }
         mas('Ajustes', a('ajustes'))
-        return { texto: !hayDvr ? 'Cámaras. Faltan los datos del DVR' : ultimaAlerta !== '' ? ultimaAlerta : vigilando ? 'Vigilando' : 'Cámaras',
+        return { texto: !hayDvr ? 'Cámaras. Faltan los datos del DVR' : acceso === 'mal' ? motivo : acceso === 'probando' ? 'Entrando al DVR...' : ultimaAlerta !== '' ? ultimaAlerta : vigilando ? 'Vigilando' : 'Cámaras',
                  opciones: o, tVolver: 'Cerrar', volver: function () { Qt.quit() } }
     }
     readonly property var filas: {
@@ -445,14 +588,14 @@ Window {
     }
 
     // ---------- Lo que se ve ----------
-    readonly property bool conImagen: hayDvr && (pagina === 'inicio' || pagina === 'ver') || pagina === 'foto'
+    readonly property bool conImagen: hayDvr && acceso !== 'mal' && (pagina === 'inicio' || pagina === 'ver') || pagina === 'foto'
     Text {
         id: cabeza
         visible: !app.soloImagen
         x: app.fs * 0.5
         y: app.fs * 0.5
         width: app.width - app.fs
-        height: !visible ? 0 : app.height * (app.contenido.largo ? 0.65 : app.conImagen ? 0.1 : rep.count > 5 ? 0.16 : 0.25)
+        height: !visible ? 0 : app.height * (app.contenido.largo ? 0.65 : app.conImagen ? 0.1 : app.acceso === 'mal' && app.pagina === 'inicio' ? 0.35 : rep.count > 5 ? 0.16 : 0.25)
         text: app.textoArriba()
         textFormat: Text.PlainText
         color: 'white'
@@ -493,7 +636,7 @@ Window {
                 id: cam
                 readonly property bool vigila: app.vigilando && app.seVigila(index)
                 readonly property bool laGrande: app.pagina === 'ver' && app.actual === index
-                readonly property string url: app.hayDvr && (app.enFrente || vigila) ? app.direccion(index, false) : ''
+                readonly property string url: app.acceso === 'ok' && (app.enFrente || vigila) ? app.direccion(index, false) : ''
                 property var vision: null
                 property int cuadros: 0           // cuántas imágenes llegaron
                 property int antes: 0
@@ -566,7 +709,12 @@ Window {
                 MediaPlayer {
                     id: mp
                     videoOutput: salida
-                    onErrorOccurred: { cam.seVe = false; cam.fallo = true; if (cam.url !== '') { tConectar.interval = 8000; tConectar.restart() } }
+                    onErrorOccurred: (codigo, texto) => {
+                        cam.seVe = false
+                        cam.fallo = true
+                        app.ultimoError = app.nombreCam(index) + ': ' + texto + ', código ' + codigo
+                        if (cam.url !== '') { tConectar.interval = 30000; tConectar.restart() }
+                    }
                 }
                 VideoOutput {
                     id: salida

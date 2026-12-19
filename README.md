@@ -35,6 +35,14 @@ lento. **¿Qué hay?** dice lo que se ve en una cámara. También funciona con T
 Con [runik-video-plugin](https://github.com/nextsigner/runik-video-plugin), que se descarga desde **Ajustes**, la cámara en
 grande se ve con mpv, que recibe mejor el video por Wi-Fi. Es opcional.
 
+## Si no conecta
+
+La app prueba primero una sola vez si el DVR acepta los datos, y si no, dice el motivo. En **Ajustes > Estado de la
+conexión** está el detalle, que se puede copiar: no incluye la clave.
+
+Muchos DVR **bloquean al usuario por media hora** después de varios intentos con una clave equivocada, aunque después se ponga
+la correcta. Se desbloquea esperando o reiniciando el DVR.
+
 ## Límites
 
 - Puede equivocarse o no ver algo, sobre todo de noche, de lejos o si pasa muy rápido. **No reemplaza a una alarma.**
