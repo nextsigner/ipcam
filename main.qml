@@ -27,10 +27,11 @@ Window {
     readonly property bool enFrente: Qt.application.state === Qt.ApplicationActive
     readonly property bool hayDvr: cfg.ip !== ''
     readonly property bool conArchivo: pagina === 'foto' || pagina === 'video'      // mirando algo guardado
-    readonly property bool soloImagen: acostado && !conVozSiempre && (conArchivo || hayDvr && acceso !== 'mal' && (pagina === 'ver' || pagina === 'inicio' && !menuAcostado))
+    readonly property bool soloImagen: acostado && !conVozSiempre && (conArchivo || hayDvr && acceso !== 'mal' && (enCamara || pagina === 'inicio' && !menuAcostado))
 
     property bool listo: false                    // ya se sabe qué plugins hay: se pueden abrir las cámaras
     property bool conVision: false
+    property bool conAreas: false                 // 1.3 o más nuevo: el plugin sabe de varias áreas
     property bool conGrabar: false                // el plugin de visión es 1.2 o más nuevo
     property bool hayVideo: false
     property bool bajando: false
@@ -69,10 +70,23 @@ Window {
         property bool vibrar: true
         property int certeza: 35                  // por ciento. Lo que el detector ve con menos, no cuenta
         property string voz: ''                   // 'no': solo vibra
+        property string areas: '{}'               // por cámara: {"4": [[x, y, ancho, alto], ...]}, de 0 a 1
+        property bool mandarPc: true              // pasar los videos a la PC y borrarlos del celular
+        property string pcDireccion: ''           // vacío: lo que está cargado en wsrungui
+        property string pcClave: ''
+        property string enPc: '[]'                // los videos que ya están en la PC, para mostrarlos aunque esté apagada
+        property string temporal: ''              // el que se bajó de la PC para mirarlo
         property string autoGrabar: ','           // cámaras que se graban solas al detectar: ",2,5,"
     }
+    Settings {                          // lo ya cargado en wsrungui sirve también acá (solo se lee)
+        id: cfgWsrun
+        category: 'runik-wsrungui'
+        property string servidor: 'ws://192.168.1.12:8765'
+        property string clave: ''
+    }
+    readonly property bool enCamara: pagina === 'ver' || pagina === 'areas'        // una cámara en grande
     // Mirando una cámara en grande, avisa solo esa. Con el celular bloqueado o en otra app, vuelven a avisar todas
-    readonly property int soloEsta: enFrente && (pagina === 'ver' || pagina === 'escribir' && campo === 'nombre') ? actual : -1
+    readonly property int soloEsta: enFrente && (enCamara || pagina === 'escribir' && campo === 'nombre') ? actual : -1
     onSoloEstaChanged: if (soloEsta >= 0) {       // lo de las otras que faltaba decir ya no interesa
         cola = []
         tCola.stop()
@@ -94,7 +108,9 @@ Window {
         puerto: 'Puerto RTSP. Casi siempre es 554. No es el de la página web ni el del servidor',
         usuario: 'Usuario del DVR',
         clave: 'Clave del DVR',
-        nombre: 'Nombre de la cámara, por ejemplo Vereda' })
+        nombre: 'Nombre de la cámara, por ejemplo Vereda',
+        pcDireccion: 'Dirección de la PC, por ejemplo 192.168.1.12. Vacía: la de wsrungui',
+        pcClave: 'Clave de wsrun. Vacía: la de wsrungui' })
 
     Component.onCompleted: Qt.callLater(cargar)
     Component.onDestruction: if (typeof dispositivo !== 'undefined') { dispositivo.segundoPlano(false); dispositivo.pantallaEncendida = false }
@@ -109,8 +125,10 @@ Window {
     function cargar() {
         if (typeof plugins === 'undefined') { listo = true; avisar("Esta versión de Runik no carga plugins: se ven las cámaras, pero no avisa."); return }
         hayVideo = plugins.descargado(pluginVideo)
+        borrarTemporal()
         plugins.instalado.connect(function (nombre, ok, error) {
             bajando = false
+            if (nombre === pluginRed) { avisar(ok ? 'Listo' : error); if (ok) revisarPc(); return }
             if (nombre === pluginVideo) {
                 hayVideo = ok
                 avisar(ok ? 'Listo. Las cámaras en grande usan el plugin de video' : error)
@@ -133,6 +151,7 @@ Window {
         const p = ('' + plugins.version(pluginVision)).split('.').map(function (x) { return parseInt(x) || 0 })
         conVision = p[0] > 1 || p[0] === 1 && p[1] >= 1
         conGrabar = p[0] > 1 || p[0] === 1 && p[1] >= 2
+        conAreas = p[0] > 1 || p[0] === 1 && p[1] >= 3
         listo = true
         mensaje = ''
         if (!conVision) avisar('Para avisar hace falta una versión más nueva de ' + pluginVision + '. Está en Ajustes')
@@ -192,8 +211,9 @@ Window {
             cfg.nombres = JSON.stringify(o)
         } else cfg[campo] = t
         Qt.inputMethod.hide()
-        ir(campo === 'nombre' ? 'ver' : 'dvr')
+        ir(campo === 'nombre' ? 'ver' : deLaPc(campo) ? 'pc' : 'dvr')
     }
+    function deLaPc(c) { return c === 'pcDireccion' || c === 'pcClave' }
     function escribir(c) { campo = c; ir('escribir') }
 
     // ---------- Entrar al DVR ----------
@@ -207,7 +227,7 @@ Window {
     property int paso: 0                          // 1: sin clave, 2: con clave
     property string recibido: ''
     property string credencial: ''
-    readonly property bool editando: pagina === 'dvr' || pagina === 'escribir' && campo !== 'nombre'
+    readonly property bool editando: pagina === 'dvr' || pagina === 'escribir' && campo !== 'nombre' && !deLaPc(campo)
     readonly property string datos: [cfg.marca, cfg.ip, cfg.puerto, cfg.usuario, cfg.clave].join('\n')
     readonly property bool paraProbar: listo && enFrente && hayDvr && !editando && datos !== probado
     onParaProbarChanged: if (paraProbar) tProbar.restart()
@@ -353,14 +373,15 @@ Window {
     property int grabaciones: 0                   // cuántas hay andando
     readonly property bool trabajando: vigilando || grabaciones > 0
     onTrabajandoChanged: if (typeof dispositivo !== 'undefined') dispositivo.segundoPlano(trabajando, 'Cámaras: vigilando o grabando')
-    readonly property bool mirando: enFrente && hayDvr && (pagina === 'inicio' || pagina === 'ver')
+    readonly property bool mirando: enFrente && hayDvr && (pagina === 'inicio' || enCamara)
     onMirandoChanged: if (typeof dispositivo !== 'undefined') dispositivo.pantallaEncendida = mirando
-    function limpiar(L) {
-        const r = []
+    function limpiar(L, n) {
+        const r = [], areas = areasDe(n)
         for (let i = 0; i < L.length; i++) {
             const o = L[i]
             if (o.ancho * o.alto > 0.7 && o.grupo !== 'persona') continue      // "ve" un vehículo en toda la imagen: es un error
             if (o.nombre === 'avión' || o.nombre === 'barco') continue
+            if (areas.length > 0 && !areas.some(function (a) { return estaEn(a, o) })) continue
             r.push(o.nombre === 'tren' ? Object.assign({}, o, { nombre: 'camioneta' }) : o)
         }
         return r
@@ -444,7 +465,7 @@ Window {
     }
 
     // ---------- Una cámara en grande ----------
-    readonly property bool verGrande: pagina === 'ver' && enFrente && acceso === 'ok'
+    readonly property bool verGrande: enCamara && enFrente && acceso === 'ok'
     onVerGrandeChanged: abrirGrande()
     onActualChanged: if (verGrande) abrirGrande()
     function abrirGrande() {
@@ -466,7 +487,7 @@ Window {
             m = Qt.createQmlObject('import runik.Video; Reproductor { anchors.fill: parent; silencio: true }', marco, 'video')
         } catch (e) { console.log('ipcam: ' + e); return }
         if (m.error !== '') { m.destroy(); return }
-        m.visible = Qt.binding(function () { return app.pagina === 'ver' && !app.mpvFallo })
+        m.visible = Qt.binding(function () { return app.enCamara && !app.mpvFallo })
         m.poner('cache', 'no')
         m.listo.connect(function () { mpvAnduvo = true })
         m.fin.connect(function () { if (verGrande) tGrande.restart() })
@@ -480,7 +501,7 @@ Window {
         mpv = m
         mpvFallo = false
     }
-    readonly property var camActual: pagina === 'ver' && camaras.count > actual ? camaras.itemAt(actual) : null
+    readonly property var camActual: enCamara && camaras.count > actual ? camaras.itemAt(actual) : null
     // La siguiente (1) o la anterior (-1) que tenga imagen
     function cambiarCamara(paso) {
         const n = cfg.cantidad
@@ -496,6 +517,46 @@ Window {
         mensaje = 'No hay otra cámara conectada'
         hablar(mensaje)
     }
+
+    // ---------- Áreas de detección ----------
+    // Lo que está fuera de las áreas de su cámara no existe: ni aviso, ni grabación, ni recuadro. Sin áreas, vale toda la imagen
+    readonly property var todasLasAreas: { try { return JSON.parse(cfg.areas) } catch (e) { return ({}) } }
+    function areasDe(n) { return todasLasAreas[n] || [] }
+    function guardarAreas(n, L) {
+        const o = Object.assign({}, todasLasAreas)
+        if (L.length > 0) o[n] = L; else delete o[n]
+        cfg.areas = JSON.stringify(o)
+        areaElegida = -1
+    }
+    // Cuenta si apoya en el área, o si tiene adentro la mitad de su recuadro. Igual que en el plugin
+    function estaEn(a, o) {
+        const px = o.x + o.ancho / 2, py = o.y + o.alto * 0.9
+        if (px >= a[0] && px <= a[0] + a[2] && py >= a[1] && py <= a[1] + a[3]) return true
+        const w = Math.min(a[0] + a[2], o.x + o.ancho) - Math.max(a[0], o.x)
+        const h = Math.min(a[1] + a[3], o.y + o.alto) - Math.max(a[1], o.y)
+        return w > 0 && h > 0 && w * h >= 0.5 * o.ancho * o.alto
+    }
+    // Con un plugin anterior a 1.3, que tiene una sola zona: el rectángulo que las contiene a todas
+    function zonaDe(L) {
+        if (L.length === 0) return Qt.rect(0, 0, 1, 1)
+        const x = Math.min.apply(null, L.map(function (a) { return a[0] })), y = Math.min.apply(null, L.map(function (a) { return a[1] }))
+        return Qt.rect(x, y, Math.max.apply(null, L.map(function (a) { return a[0] + a[2] })) - x, Math.max.apply(null, L.map(function (a) { return a[1] + a[3] })) - y)
+    }
+    property int areaElegida: -1
+    function agregarArea(a) {
+        const L = areasDe(actual)
+        if (L.length >= 12) { hablar('Ya hay doce áreas'); return }
+        const q = function (x) { return Math.round(Math.max(0, Math.min(1, x)) * 1000) / 1000 }
+        const x = q(a[0]), y = q(a[1])
+        guardarAreas(actual, L.concat([[x, y, q(a[0] + a[2]) - x, q(a[1] + a[3]) - y]]))
+        hablar('Área ' + (L.length + 1))
+    }
+    function borrarArea() {
+        if (areaElegida < 0) return
+        guardarAreas(actual, areasDe(actual).filter(function (x, i) { return i !== areaElegida }))
+        hablar('Área borrada')
+    }
+    function textoAreas(n) { const c = areasDe(n).length; return c === 0 ? 'toda la imagen' : '' + c }
 
     // ---------- Grabar ----------
     function puedeGrabar() {
@@ -526,38 +587,166 @@ Window {
         const m = /^grabacion_\d+-(\d+)-(\d+)_(\d+)-(\d+)-\d+_(manual|auto)_(.+)\.mp4$/.exec(archivo)
         return m ? m[6].replace(/-/g, ' ') + ', ' + parseInt(m[2]) + '/' + parseInt(m[1]) + ' a las ' + m[3] + ':' + m[4] + (m[5] === 'auto' ? ', automática' : '') : archivo
     }
-    property string video: ''                     // el que se está mirando
+    property string video: ''                     // el que se está mirando: su archivo en el celular, o '' si está solo en la PC
+    property string nombreArchivo: ''             // y su nombre, esté donde esté
+    property int bajandoVideo: -1                 // de 0 a 100 mientras llega de la PC
     function verVideo() { grande = ''; Qt.callLater(function () { if (pagina === 'video') grande = video }) }
+
+    // ---------- La PC ----------
+    // wsrun, en la PC, guarda los videos. Cada minuto se mira si está prendido: si está, se le mandan los del celular y
+    // recién cuando contesta que quedaron completos se borran de acá.
+    property var red: null                        // Transferencia, de runik-audio-record-plugin
+    readonly property string pluginRed: 'runik-audio-record-plugin'
+    readonly property string claveWsrun: cfg.pcClave !== '' ? cfg.pcClave : cfgWsrun.clave
+    property string subiendo: ''
+    property int subido: 0
+    property string errorPc: ''
+    property string rechazado: ''                 // el último que no se pudo mandar: se prueba con los demás primero
+    readonly property var enPc: { try { return JSON.parse(cfg.enPc) } catch (e) { return [] } }
+    Servidor {
+        id: pc
+        red: app.red
+        local: cfg.pcDireccion !== '' ? cfg.pcDireccion : cfgWsrun.servidor
+        clave: app.claveWsrun
+    }
+    function prepararRed() {
+        if (red !== null || typeof plugins === 'undefined' || !plugins.descargado(pluginRed) || !plugins.cargar(pluginRed)) return red !== null
+        try { red = Qt.createQmlObject('import runik.AudioRecord; Transferencia { }', app, 'red') } catch (e) { errorPc = 'El plugin para mandar a la PC es una versión vieja' }
+        return red !== null
+    }
+    Timer { interval: 60000; repeat: true; triggeredOnStart: true; running: app.listo && cfg.mandarPc; onTriggered: app.revisarPc() }
+    function revisarPc(listo) {
+        if (subiendo !== '') return
+        if (claveWsrun === '' || !prepararRed()) { if (listo) listo(false); return }
+        pc.pedir('GET', '/cam/videos', {}, function (ok, L, error) {
+            errorPc = ok ? '' : error === 'No está en la PC' ? 'La PC tiene un wsrun viejo, sin lugar para los videos' : error
+            if (ok && Array.isArray(L)) {
+                cfg.enPc = JSON.stringify(L.map(function (x) { return x.nombre }))
+                if (cfg.mandarPc) mandarSiguiente()
+            }
+            if (listo) listo(ok)
+        })
+    }
+    function rutaVideo(n) { return carpetaFotos + '/' + n }
+    function enUso(n) {
+        for (let i = 0; i < camaras.count; i++) { const c = camaras.itemAt(i); if (c && c.ocupado && c.archivoGrabando === n) return true }
+        return pagina === 'video' && n === nombreArchivo || pagina === 'borrar' && n === nombreArchivo
+    }
+    function borrarLocal(url) { return typeof unik !== 'undefined' && unik.deleteFile(decodeURIComponent(('' + url).replace(/^file:\/\//, ''))) }
+    function mandarSiguiente() {
+        if (subiendo !== '' || !cfg.mandarPc) return
+        const L = []
+        for (let i = videos.count - 1; i >= 0; i--) {          // los más viejos primero
+            const n = videos.get(i, 'fileName')
+            if (enUso(n)) continue
+            if (enPc.indexOf(n) >= 0) borrarLocal(rutaVideo(n))     // ya está allá: quedó de antes
+            else L.push(n)
+        }
+        if (L.length === 0) return
+        const n = L.find(function (x) { return x !== rechazado }) || L[0]
+        subiendo = n
+        subido = 0
+        pc.pedir('PUT', '/cam/video/' + n, { subir: rutaVideo(n), avance: function (p) { subido = Math.round(p * 100) } }, function (ok, d, error) {
+            subiendo = ''
+            if (ok && d && d.nombre === n && d.bytes > 0) {
+                cfg.enPc = JSON.stringify([n].concat(enPc.filter(function (x) { return x !== n })))
+                if (!enUso(n)) borrarLocal(rutaVideo(n))
+                Qt.callLater(mandarSiguiente)
+            } else {
+                errorPc = error || 'La PC no confirmó el video'
+                rechazado = n                                      // se vuelve a probar en un minuto
+            }
+        })
+    }
+    // Todos, estén donde estén, del más nuevo al más viejo
+    readonly property var todosLosVideos: {
+        const L = []
+        for (let i = 0; i < videos.count; i++) L.push(videos.get(i, 'fileName'))
+        for (const n of enPc) if (L.indexOf(n) < 0) L.push(n)
+        return L.sort().reverse()
+    }
+    function enCelular(n) { for (let i = 0; i < videos.count; i++) if (videos.get(i, 'fileName') === n) return true; return false }
+    function dondeEsta(n) {
+        if (n === subiendo) return 'Pasando a la PC, ' + subido + ' %'
+        if (enCelular(n)) return 'En el celular'
+        return pc.conectado ? 'En la PC' : 'En la PC, apagada'
+    }
+    function borrarTemporal() { if (cfg.temporal !== '') { borrarLocal(cfg.temporal); cfg.temporal = '' } }
+    function abrirVideo(n) {
+        nombreArchivo = n
+        mensaje = ''
+        bajandoVideo = -1
+        if (enCelular(n)) { video = rutaVideo(n); verVideo(); return }
+        const ya = carpetaFotos + '/temporal/' + n
+        if (cfg.temporal === ya) { video = ya; verVideo(); return }
+        video = ''
+        verVideo()
+        if (!prepararRed() || claveWsrun === '') return
+        bajandoVideo = 0
+        pc.pedir('GET', '/cam/video/' + n, { bajar: ya, avance: function (p) { if (nombreArchivo === n) bajandoVideo = Math.round(p * 100) } }, function (ok, d, error) {
+            if (ok) { if (cfg.temporal !== ya) borrarTemporal(); cfg.temporal = ya }
+            if (nombreArchivo !== n) return
+            bajandoVideo = -1
+            if (ok) { video = ya; verVideo() }
+            else errorPc = error
+        })
+    }
+    function textoPc() {
+        if (claveWsrun === '') return 'Falta la clave de wsrun. En la PC se ve con: ./wsrun.sh clave'
+        if (typeof plugins !== 'undefined' && red === null && !plugins.descargado(pluginRed)) return 'Falta el plugin para mandar archivos'
+        if (subiendo !== '') return 'Pasando a la PC: ' + nombreVideo(subiendo) + ', ' + subido + ' %'
+        if (errorPc !== '') return errorPc
+        return (pc.conectado ? 'PC encendida' + (pc.pc !== '' ? ': ' + pc.pc : '') : 'PC apagada o no contesta') + '. Videos en la PC: ' + enPc.length + '. En el celular: ' + videos.count
+    }
+    function textoVideo() {
+        const t = nombreVideo(nombreArchivo)
+        if (video !== '') return t + (enCelular(nombreArchivo) ? '' : '. Está guardado en la PC')
+        if (bajandoVideo >= 0) return t + '. Trayéndolo de la PC, ' + bajandoVideo + ' %'
+        return t + '. Se grabó y está guardado en la PC, no en el celular. ' + (pc.conectado ? 'No se pudo traer: ' + errorPc : 'Ahora la PC está apagada o no contesta')
+    }
+
     // ---------- Fotos y videos guardados ----------
     function pasar(paso) { if (conArchivo) cambiarArchivo(paso); else cambiarCamara(paso) }
     readonly property string guardado: pagina === 'video' || pagina === 'borrar' && borrar === 'video' ? video : foto
     property string borrar: 'video'               // qué se va a borrar: 'foto' o 'video'
     function nombreGuardado() {
-        const n = guardado.substring(guardado.lastIndexOf('/') + 1)
-        return guardado === video && video !== '' ? nombreVideo(n) : nombreFecha(n)
+        if (pagina === 'video' || pagina === 'borrar' && borrar === 'video') return nombreVideo(nombreArchivo)
+        return nombreFecha(foto.substring(foto.lastIndexOf('/') + 1))
     }
     // Van del más nuevo al más viejo, como en las listas
     function cambiarArchivo(paso) {
-        const L = pagina === 'video' ? videos : fotos
-        const n = guardado.substring(guardado.lastIndexOf('/') + 1)
-        let k = -1
-        for (let i = 0; i < L.count && k < 0; i++) if (L.get(i, 'fileName') === n) k = i
+        const esVideo = pagina === 'video'
+        const L = esVideo ? todosLosVideos : []
+        if (!esVideo) for (let i = 0; i < fotos.count; i++) L.push(fotos.get(i, 'fileName'))
+        const k = L.indexOf(esVideo ? nombreArchivo : foto.substring(foto.lastIndexOf('/') + 1))
         const otro = k < 0 ? 0 : k + paso
-        if (otro < 0 || otro >= L.count) {
-            hablar(L.count === 0 ? 'No hay más' : (paso > 0 ? 'Es el más viejo' : 'Es el más nuevo'))
+        if (otro < 0 || otro >= L.length) {
+            hablar(L.length === 0 ? 'No hay más' : (paso > 0 ? 'Es el más viejo' : 'Es el más nuevo'))
             return
         }
-        const ruta = carpetaFotos + '/' + L.get(otro, 'fileName')
         mensaje = ''
-        if (pagina === 'video') { video = ruta; verVideo() } else foto = ruta
+        if (esVideo) abrirVideo(L[otro]); else foto = carpetaFotos + '/' + L[otro]
         hablar(nombreGuardado())
     }
     function compartir() {
+        if (pagina === 'video' && video === '') { mensaje = 'Para compartirlo hay que traerlo de la PC, y no se pudo'; hablar(mensaje); return }
         const si = typeof AndroidShare !== 'undefined' && AndroidShare.compartirArchivo(guardado, pagina === 'video' ? 'video/mp4' : 'image/jpeg', nombreGuardado())
         if (!si) { mensaje = 'No se pudo compartir'; hablar(mensaje) }
     }
     function borrarGuardado() {
-        if (typeof unik !== 'undefined') unik.deleteFile(decodeURIComponent(guardado.replace(/^file:\/\//, '')))
+        const n = nombreArchivo
+        if (borrar === 'video' && !enCelular(n)) {
+            pc.pedir('DELETE', '/cam/video/' + n, {}, function (ok, d, error) {
+                if (ok) {
+                    cfg.enPc = JSON.stringify(enPc.filter(function (x) { return x !== n }))
+                    borrarTemporal()
+                    ir('videos')
+                    leer('Borrado de la PC')
+                } else { mensaje = 'No se pudo borrar de la PC: ' + error; hablar(mensaje) }
+            })
+            return
+        }
+        borrarLocal(borrar === 'video' ? rutaVideo(n) : foto)
         ir(borrar === 'video' ? 'videos' : 'alertas')
         leer('Borrado')
     }
@@ -573,8 +762,10 @@ Window {
         hoja = 0
         marcada = -1
         if (pagina === 'escribir') Qt.callLater(entrada.empezar)
-        if (pagina === 'video') verVideo()
-        else if (pagina !== 'ver') grande = ''
+        if (pagina === 'video') abrirVideo(nombreArchivo)
+        else if (!enCamara) grande = ''
+        if (pagina === 'videos') revisarPc()
+        if (pagina !== 'areas') areaElegida = -1
         tDecir.restart()
     }
     onAcostadoChanged: menuAcostado = false
@@ -603,14 +794,28 @@ Window {
                 mensaje = t
                 hablar(t)
             })
-            if (cfg.cantidad > 1) {
+            if (cfg.cantidad > 1 && conVozSiempre) {      // a los demás les alcanza con deslizar
                 mas('La siguiente', function () { cambiarCamara(1) })
                 mas('La anterior', function () { cambiarCamara(-1) })
             }
             mas(camActual && camActual.estadoGrabar !== '' ? 'Dejar de grabar' : 'Grabar', alternarGrabar)
             mas('Grabar sola al detectar: ' + siNo(grabaSola(actual)), alternarAuto)
+            mas('Áreas de detección: ' + textoAreas(actual), a('areas'))
             mas('Cambiarle el nombre', function () { escribir('nombre') })
             return { texto: nombreCam(actual) + (vigilando ? (seVigila(actual) ? '. Avisa solo esta' : '. Esta no avisa') : ''), opciones: o, volver: a('inicio') }
+        }
+        if (pagina === 'areas') {
+            const L = areasDe(actual)
+            if (conVozSiempre) {          // sin ver la imagen no se pueden dibujar
+                mas('Agregar la mitad izquierda', function () { agregarArea([0, 0, 0.5, 1]) })
+                mas('Agregar la mitad derecha', function () { agregarArea([0.5, 0, 0.5, 1]) })
+                mas('Agregar la mitad de abajo', function () { agregarArea([0, 0.5, 1, 0.5]) })
+                mas('Agregar el centro', function () { agregarArea([0.25, 0.25, 0.5, 0.5]) })
+            }
+            if (areaElegida >= 0) mas('Borrar el área ' + (areaElegida + 1), borrarArea)
+            if (L.length > 0) mas('Borrar todas', function () { guardarAreas(actual, []); leer('Vale toda la imagen') })
+            return { texto: nombreCam(actual) + '. ' + (L.length === 0 ? 'Vale toda la imagen. Dibujá un área con el dedo' : 'Áreas: ' + L.length + '. Dibujá otra, o tocá una para borrarla'),
+                     opciones: o, tVolver: 'Listo', volver: a('ver') }
         }
         if (pagina === 'avisos') {
             mas('Avisar por: ' + cfg.avisar, function () {
@@ -641,11 +846,12 @@ Window {
             return { texto: fotos.count > 0 ? 'Avisos, del más nuevo al más viejo' : 'No hay fotos guardadas', opciones: o, volver: a('avisos') }
         }
         if (pagina === 'videos') {
-            for (let i = 0; i < Math.min(videos.count, 100); i++) {
-                const n = videos.get(i, 'fileName')
-                mas(nombreVideo(n), function () { video = carpetaFotos + '/' + n; ir('video') })
+            const L = todosLosVideos
+            for (let i = 0; i < Math.min(L.length, 500); i++) {
+                const n = L[i]
+                mas(nombreVideo(n) + '. ' + dondeEsta(n), function () { nombreArchivo = n; ir('video') })
             }
-            return { texto: videos.count > 0 ? 'Videos, del más nuevo al más viejo' : 'No hay videos grabados', opciones: o, volver: a('avisos') }
+            return { texto: L.length > 0 ? 'Videos: ' + videos.count + ' en el celular, ' + enPc.length + ' en la PC' : 'No hay videos grabados', opciones: o, volver: a('avisos') }
         }
         if (conArchivo) {
             if (pagina === 'video') mas('Verlo de nuevo', verVideo)
@@ -655,11 +861,11 @@ Window {
                 mas('Compartir', compartir)
             }
             mas('Borrar', function () { borrar = pagina; ir('borrar') })
-            return { texto: nombreGuardado(), opciones: o, volver: a(pagina === 'video' ? 'videos' : 'alertas') }
+            return { texto: pagina === 'video' ? textoVideo() : nombreGuardado(), opciones: o, volver: a(pagina === 'video' ? 'videos' : 'alertas') }
         }
         if (pagina === 'borrar') {
             mas('Sí, borrar', borrarGuardado)
-            return { texto: '¿Borrar ' + (borrar === 'video' ? 'este video' : 'esta foto') + '? ' + nombreGuardado(), opciones: o, tVolver: 'No, dejar', volver: a(borrar) }
+            return { texto: '¿Borrar ' + (borrar === 'foto' ? 'esta foto' : enCelular(nombreArchivo) ? 'este video' : 'este video de la PC') + '? ' + nombreGuardado(), opciones: o, tVolver: 'No, dejar', volver: a(borrar) }
         }
         if (pagina === 'ajustes') {
             mas('Datos del DVR', a('dvr'))
@@ -673,6 +879,7 @@ Window {
                 mas('Descargar el plugin de video, para ver mejor en grande', function () { bajando = true; avisar('Descargando. Son varias decenas de megas...'); plugins.instalar(pluginVideo) })
             mas('Certeza mínima: ' + cfg.certeza + ' %', a('certeza'))
             if (hayDvr) mas('Estado de la conexión', a('estado'))
+            mas('Guardar los videos en la PC: ' + siNo(cfg.mandarPc), a('pc'))
             mas('Cómo se usa', a('ayuda'))
             return { texto: 'Ajustes', opciones: o, volver: a('inicio') }
         }
@@ -687,6 +894,15 @@ Window {
             mas('Probar de nuevo', function () { probar(); leer('Probando') })
             mas('Copiar este texto', function () { if (typeof clipboard !== 'undefined') clipboard.setText(estado()); leer('Copiado') })
             return { texto: estado(), largo: true, opciones: o, volver: a('ajustes') }
+        }
+        if (pagina === 'pc') {
+            const conPlugin = typeof plugins !== 'undefined' && (red !== null || plugins.descargado(pluginRed))
+            mas('Pasar los videos a la PC: ' + siNo(cfg.mandarPc), function () { cfg.mandarPc = !cfg.mandarPc; leer(siNo(cfg.mandarPc)) })
+            if (!conPlugin && !bajando && typeof plugins !== 'undefined') mas('Descargar el plugin para mandar archivos', function () { bajando = true; avisar('Descargando...'); plugins.instalar(pluginRed) })
+            mas('Dirección: ' + pc.limpiar(pc.local, true).replace('http://', ''), function () { escribir('pcDireccion') })
+            mas('Clave de wsrun: ' + (claveWsrun !== '' ? 'cargada' : 'falta'), function () { escribir('pcClave') })
+            mas('Probar ahora', function () { mensaje = 'Probando...'; revisarPc(function (ok) { mensaje = ''; leer(textoPc()) }) })
+            return { texto: textoPc(), opciones: o, volver: a('ajustes') }
         }
         if (pagina === 'dvr') {
             mas('Tipo: ' + cfg.marca, function () {
@@ -707,10 +923,10 @@ Window {
         if (pagina === 'escribir') {
             mas('Aceptar', function () { guardarCampo(entrada.text) })
             mas('Borrar lo escrito', function () { entrada.text = ''; entrada.forceActiveFocus(); Qt.inputMethod.show() })
-            return { texto: campos[campo] || '', opciones: o, volver: a(campo === 'nombre' ? 'ver' : 'dvr') }
+            return { texto: campos[campo] || '', opciones: o, volver: a(campo === 'nombre' ? 'ver' : deLaPc(campo) ? 'pc' : 'dvr') }
         }
         if (pagina === 'ayuda') {
-            return { texto: 'El celular tiene que estar en la misma red Wi-Fi que el DVR. Acostado se ven solo las cámaras: un toque agranda una. Ahí, la flecha o Escape vuelve, deslizar o las flechas del teclado cambia de cámara, y el botón rojo o la barra espaciadora graba. '
+            return { texto: 'El celular tiene que estar en la misma red Wi-Fi que el DVR. Acostado se ven solo las cámaras: un toque agranda una. Ahí, la flecha o Escape vuelve, deslizar o las flechas del teclado cambia de cámara, y el botón rojo o la barra espaciadora graba. En ÁREAS se dibuja qué partes de la imagen interesan: lo demás no avisa ni graba. '
                           + 'Vigilar avisa cuando aparece una persona o un vehículo. Persona: vibra dos veces. Vehículo: una vibración larga. También dice qué cámara es, qué ve, dónde está y para dónde va. '
                           + 'Se puede apagar la pantalla, pero no cerrar Runik. Puede equivocarse o no ver algo, sobre todo de noche o de lejos: no reemplaza a una alarma.',
                      largo: true, opciones: o, volver: a('ajustes') }
@@ -829,7 +1045,7 @@ Window {
     }
 
     // ---------- Lo que se ve ----------
-    readonly property bool conImagen: hayDvr && acceso !== 'mal' && (pagina === 'inicio' || pagina === 'ver') || conArchivo
+    readonly property bool conImagen: hayDvr && acceso !== 'mal' && (pagina === 'inicio' || enCamara) || conArchivo
     Text {
         id: cabeza
         visible: !app.soloImagen
@@ -876,7 +1092,7 @@ Window {
             Rectangle {
                 id: cam
                 readonly property bool vigila: app.vigilando && app.seVigila(index) && (app.soloEsta < 0 || app.soloEsta === index)
-                readonly property bool laGrande: app.pagina === 'ver' && app.actual === index
+                readonly property bool laGrande: app.enCamara && app.actual === index
                 readonly property string url: app.acceso === 'ok' && (app.enFrente || vigila) ? app.direccion(index, false) : ''
                 property var vision: null
                 property int cuadros: 0           // cuántas imágenes llegaron
@@ -896,6 +1112,7 @@ Window {
                 readonly property bool conectada: !fallo && !(luz >= 0 && luz < 8) && (seVe || demora < 2)
                 property var grabador: null
                 property bool grabaAuto: false
+                property string archivoGrabando: ''
                 property double grabarHasta: 0
                 readonly property string estadoGrabar: grabador !== null ? grabador.estado : ''
                 readonly property bool ocupado: estadoGrabar !== ''
@@ -945,6 +1162,7 @@ Window {
                         g.terminado.connect(function () {
                             if (cam.grabaAuto) g.dejarUltimos(app.carpetaFotos, 'grabacion_*_auto_*.mp4', 100)
                             else app.hablar('Video guardado')
+                            Qt.callLater(app.revisarPc)
                         })
                         g.fallo.connect(function (e) {
                             app.ultimoError = app.nombreCam(index) + ': ' + e
@@ -954,8 +1172,9 @@ Window {
                     }
                     grabaAuto = sola
                     grabador.fuente = app.direccion(index, true)
-                    grabador.grabar(app.carpetaFotos + '/grabacion_' + Qt.formatDateTime(new Date(), 'yyyy-MM-dd_HH-mm-ss') + (sola ? '_auto_' : '_manual_')
-                                    + app.nombreCam(index).replace(/[^A-Za-z0-9ÁÉÍÓÚÜÑáéíóúüñ]+/g, '-') + '.mp4')
+                    archivoGrabando = 'grabacion_' + Qt.formatDateTime(new Date(), 'yyyy-MM-dd_HH-mm-ss') + (sola ? '_auto_' : '_manual_')
+                                    + app.nombreCam(index).replace(/[^A-Za-z0-9ÁÉÍÓÚÜÑáéíóúüñ]+/g, '-') + '.mp4'
+                    grabador.grabar(app.rutaVideo(archivoGrabando))
                 }
                 function pararGrabar() { if (grabador !== null) grabador.detener() }
                 // La automática sigue mientras haya una persona, hasta tres minutos
@@ -978,12 +1197,14 @@ Window {
                     v.carpetaFotos = app.carpetaFotos
                     v.etiqueta = Qt.binding(function () { return app.nombreCam(index) })
                     v.avisarPor = Qt.binding(function () { return app.avisos.find(function (x) { return x.n === cfg.avisar }).l })
+                    if (app.conAreas) v.areas = Qt.binding(function () { return app.areasDe(index) })
+                    else v.zona = Qt.binding(function () { return app.zonaDe(app.areasDe(index)) })
                     v.ahorrar = Qt.binding(function () { return !cam.laGrande })
                     v.umbral = Qt.binding(function () { return cfg.certeza / 100 })
                     v.vigilar = Qt.binding(function () { return cam.vigila })
                     v.activo = Qt.binding(function () { return cam.vigila || cam.laGrande || app.conGrabar && cam.luz < 0 })
                     v.objetosChanged.connect(function () {
-                        const L = app.limpiar(v.objetos)
+                        const L = app.limpiar(v.objetos, index)
                         cam.vistos = L
                         if (cam.vigila) cam.analizadas++
                         if (v.milisegundos > 5) cam.lee = true
@@ -1000,7 +1221,7 @@ Window {
                         }
                     })
                     v.alarma.connect(function (nombre, objeto) {
-                        const L = app.limpiar([objeto])
+                        const L = app.limpiar([objeto], index)
                         if (L.length > 0) cam.avisar(L[0], cam.vistos)
                     })
                     v.videoSink = salida.videoSink
@@ -1126,7 +1347,7 @@ Window {
                     VideoOutput {
                         id: salidaGrande
                         anchors.fill: parent
-                        visible: (app.pagina === 'ver' || app.pagina === 'video') && app.grande !== ''
+                        visible: (app.enCamara || app.pagina === 'video') && app.grande !== ''
                         fillMode: VideoOutput.PreserveAspectFit
                         Accessible.ignored: true
                     }
@@ -1202,6 +1423,71 @@ Window {
             else if (app.pagina === 'video') app.verVideo()      // un toque: de nuevo
         }
     }
+    // Las áreas de la cámara: se ven finitas mirando, y en 'areas' se dibujan y se eligen
+    Repeater {
+        model: app.enCamara && marco.visible && app.dondeGrande.width > 0 ? app.areasDe(app.actual) : []
+        Rectangle {
+            readonly property bool elegida: app.pagina === 'areas' && app.areaElegida === index
+            x: marco.x + app.dondeGrande.x + modelData[0] * app.dondeGrande.width
+            y: marco.y + app.dondeGrande.y + modelData[1] * app.dondeGrande.height
+            width: modelData[2] * app.dondeGrande.width
+            height: modelData[3] * app.dondeGrande.height
+            color: elegida ? '#60ff0000' : app.pagina === 'areas' ? '#3000ffff' : 'transparent'
+            border.color: elegida ? 'red' : 'cyan'
+            border.width: app.pagina === 'areas' ? 5 : 2
+            Text {
+                anchors.centerIn: parent
+                visible: app.pagina === 'areas'
+                text: index + 1
+                color: 'white'
+                style: Text.Outline
+                styleColor: 'black'
+                font.pixelSize: app.fs * 1.4
+                font.bold: true
+                Accessible.ignored: true
+            }
+        }
+    }
+    MouseArea {       // arrastrar dibuja un área, tocar una la elige
+        id: dibujo
+        property real x0: 0
+        property real y0: 0
+        property real x1: 0
+        property real y1: 0
+        property bool activo: false
+        x: marco.x + app.dondeGrande.x
+        y: marco.y + app.dondeGrande.y
+        width: app.dondeGrande.width
+        height: app.dondeGrande.height
+        visible: app.pagina === 'areas' && marco.visible
+        enabled: visible && !app.explorar
+        preventStealing: true
+        function dentro(v, tope) { return Math.max(0, Math.min(tope, v)) }
+        onPressed: (m) => { x0 = x1 = dentro(m.x, width); y0 = y1 = dentro(m.y, height); activo = true }
+        onPositionChanged: (m) => { x1 = dentro(m.x, width); y1 = dentro(m.y, height) }
+        onCanceled: activo = false
+        onReleased: {
+            activo = false
+            const w = Math.abs(x1 - x0) / width, h = Math.abs(y1 - y0) / height
+            if (w > 0.04 && h > 0.04) { app.agregarArea([Math.min(x0, x1) / width, Math.min(y0, y1) / height, w, h]); return }
+            // Un toque: la más chica que haya ahí
+            const L = app.areasDe(app.actual), px = x1 / width, py = y1 / height
+            let k = -1
+            for (let i = 0; i < L.length; i++)
+                if (px >= L[i][0] && px <= L[i][0] + L[i][2] && py >= L[i][1] && py <= L[i][1] + L[i][3] && (k < 0 || L[i][2] * L[i][3] < L[k][2] * L[k][3])) k = i
+            app.areaElegida = k === app.areaElegida ? -1 : k
+        }
+        Rectangle {
+            visible: dibujo.activo
+            x: Math.min(dibujo.x0, dibujo.x1)
+            y: Math.min(dibujo.y0, dibujo.y1)
+            width: Math.abs(dibujo.x1 - dibujo.x0)
+            height: Math.abs(dibujo.y1 - dibujo.y0)
+            color: '#3000ffff'
+            border.color: 'cyan'
+            border.width: 5
+        }
+    }
     component BotonVista: Rectangle {
         id: boton
         property string leyenda: ''
@@ -1222,8 +1508,8 @@ Window {
     BotonVista {      // arriba a la izquierda: volver
         x: marco.x
         y: marco.y
-        visible: (app.pagina === 'ver' || app.conArchivo) && marco.visible
-        leyenda: app.conArchivo ? 'Volver a la lista' : 'Volver a todas las cámaras'
+        visible: (app.enCamara || app.conArchivo) && marco.visible
+        leyenda: app.pagina === 'areas' ? 'Listo, volver a la cámara' : app.conArchivo ? 'Volver a la lista' : 'Volver a todas las cámaras'
         onActivado: app.atras()
         Rectangle { color: 'white'; width: app.fs * 1.2; height: app.fs * 0.22; anchors.centerIn: parent }
         Rectangle { color: 'white'; width: app.fs * 0.75; height: app.fs * 0.22; x: app.fs * 0.45; y: app.fs * 0.65; rotation: -45 }
@@ -1243,18 +1529,34 @@ Window {
             Rectangle { color: 'white'; width: app.fs * 0.48; height: width; radius: width / 2; x: app.fs * (modelData[0] - 0.24); y: app.fs * (modelData[1] - 0.24) }
         }
     }
-    BotonVista {      // al lado: borrar
-        visible: bCompartir.visible
-        x: bCompartir.x - width - app.fs * 0.3
+    BotonVista {      // al lado: borrar. También el área elegida
+        visible: bCompartir.visible || app.pagina === 'areas' && app.areaElegida >= 0
+        x: marco.x + marco.width - width - (bCompartir.visible ? bCompartir.width + app.fs * 0.3 : 0)
         y: marco.y
         leyenda: 'Borrar'
-        onActivado: { app.borrar = app.pagina; app.ir('borrar') }
+        onActivado: { if (app.pagina === 'areas') app.borrarArea(); else { app.borrar = app.pagina; app.ir('borrar') } }
         Rectangle { color: 'white'; width: app.fs * 0.4; height: app.fs * 0.14; x: app.fs * 0.9; y: app.fs * 0.34 }
         Rectangle { color: 'white'; width: app.fs * 1.1; height: app.fs * 0.16; x: app.fs * 0.55; y: app.fs * 0.5 }
         Rectangle { color: 'white'; width: app.fs * 0.8; height: app.fs * 0.9; x: app.fs * 0.7; y: app.fs * 0.74; radius: app.fs * 0.1 }
     }
+    BotonVista {      // sobre AUTO: las áreas de esta cámara
+        x: marco.x + marco.width - width
+        y: bAuto.y - height - app.fs * 0.3
+        width: tAreas.implicitWidth + app.fs
+        leyenda: 'Áreas de detección: ' + app.textoAreas(app.actual)
+        onActivado: app.ir('areas')
+        Text {
+            id: tAreas
+            anchors.centerIn: parent
+            text: 'ÁREAS: ' + (app.areasDe(app.actual).length || 'NO')
+            color: 'white'
+            font.pixelSize: app.fs
+            font.bold: true
+            Accessible.ignored: true
+        }
+    }
     Rectangle {       // acostado no hay título: el nombre va abajo
-        visible: app.conArchivo && app.soloImagen
+        visible: (app.conArchivo || app.pagina === 'areas') && app.soloImagen
         x: marco.x
         y: marco.y + marco.height - height
         width: Math.min(tGuardado.implicitWidth + app.fs, marco.width)
@@ -1265,7 +1567,7 @@ Window {
             anchors.verticalCenter: parent.verticalCenter
             x: app.fs * 0.5
             width: parent.width - app.fs
-            text: app.conArchivo ? app.textoArriba() : ''
+            text: app.conArchivo || app.pagina === 'areas' ? app.textoArriba() : ''
             textFormat: Text.PlainText
             elide: Text.ElideRight
             color: 'white'

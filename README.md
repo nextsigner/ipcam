@@ -13,7 +13,7 @@ Runik es una aplicación de Android que abre apps hechas en QML desde GitHub.
 2. Conectar el celular a la misma red Wi-Fi que el DVR.
 3. Abrir Runik, escribir `https://github.com/nextsigner/ipcam` y tocar **Actualizar**. La primera vez también descarga
    [runik-vision-plugin](https://github.com/nextsigner/runik-vision-plugin), el que reconoce. Hace falta la versión 1.1.0
-   o más nueva, y para grabar la 1.2.0.
+   o más nueva, para grabar la 1.2.0 y para varias áreas la 1.3.0.
 4. Tocar **Cargar los datos del DVR**: tipo, IP, puerto, usuario y clave. El puerto es el
    **RTSP**, casi siempre 554, no el de la página web ni el del servidor. O copiar una dirección completa, como
    `rtsp://usuario:clave@192.168.1.50:554/cam/realmonitor?channel=1&subtype=0`, y tocar **Pegar una dirección completa**.
@@ -42,6 +42,25 @@ Los datos quedan guardados solo en el celular. **No escribir la clave en el cód
 | Flechas a los costados | Cambia de cámara, viendo una en grande. Saltea las que no tienen imagen. En una foto o un video, pasa a otro |
 | Barra espaciadora | Empieza o termina de grabar la que se está viendo |
 
+### Áreas de detección
+
+Viendo una cámara en grande, **ÁREAS** abre la pantalla para dibujarlas: arrastrar agrega una, tocarla la elige y el tacho la borra.
+Cada cámara tiene las suyas, hasta 12, y quedan guardadas. Lo que está fuera de todas no avisa, no se graba y no se marca con
+el recuadro. Una persona o un vehículo cuenta si apoya dentro de un área, o si tiene adentro la mitad de su cuerpo. Sin áreas vale
+toda la imagen.
+
+### Guardar los videos en la PC
+
+Si en la PC está prendido [wsrun](https://github.com/nextsigner/wsrun) 1.5 o más nuevo, los videos se le mandan por el Wi-Fi y se borran del
+celular, recién cuando la PC confirma que quedaron completos. Se revisa cada minuto y al terminar cada grabación. Las fotos no
+se mandan.
+
+- Usa la dirección y la clave cargadas en [wsrungui](https://github.com/nextsigner/wsrungui). Se pueden poner otras en **Ajustes > Guardar
+  los videos en la PC**.
+- Necesita [runik-audio-record-plugin](https://github.com/nextsigner/runik-audio-record-plugin), que trae la parte que manda archivos.
+- **Avisos > Videos grabados** muestra todos, y dice de cada uno si está en el celular, en la PC, o en la PC y está apagada. Para ver uno
+  de la PC se trae una copia, que se borra sola.
+
 ### Fotos y videos guardados
 
 Al mirar uno, deslizando o con las flechas del teclado se pasa al siguiente o al anterior, del más nuevo al más viejo. Los íconos de
@@ -67,6 +86,11 @@ conexión** está el detalle, que se puede copiar: no incluye la clave.
 
 Muchos DVR **bloquean al usuario por media hora** después de varios intentos con una clave equivocada, aunque después se ponga
 la correcta. Se desbloquea esperando o reiniciando el DVR.
+
+## Archivos
+
+- `main.qml`: la app.
+- `Servidor.qml`: la conexión firmada con wsrun, la misma de [audio-mix](https://github.com/nextsigner/audio-mix).
 
 ## Límites
 
