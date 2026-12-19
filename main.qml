@@ -20,6 +20,7 @@ Window {
     readonly property string pluginVideo: "runik-video-plugin"     // opcional: para ver una cámara en grande
     readonly property int msDobleToque: 1200      // igual que en paula-fitness
     readonly property int fs: Math.min(width, height) * 0.06
+    readonly property real fb: fs * 0.5           // los botones sobre la imagen
     readonly property bool hayTalkback: typeof accesibilidad !== 'undefined' && accesibilidad.talkback === true
     readonly property bool explorar: runik.noVidente && !hayTalkback
     readonly property bool conVozSiempre: runik.noVidente || hayTalkback
@@ -360,6 +361,14 @@ Window {
                 + '. Cámaras que puede leer: ' + leidas + '. Certeza mínima: ' + cfg.certeza + ' %. Tarda ' + ms + ' milisegundos. Último visto: ' + (ultimoVisto || 'nada') + '.')
     }
 
+    // Las que tienen imagen, o todavía están conectando. Son las que se ven en la grilla
+    property int armadas: 0                       // cambia al crearse cada cámara
+    readonly property var conectadas: {
+        const L = [], hay = armadas
+        for (let i = 0; i < camaras.count; i++) { const c = camaras.itemAt(i); if (c && c.conectada) L.push(i) }
+        return L
+    }
+
     // ---------- Vigilar ----------
     function alternarVigilar() {
         if (!conVision) { avisar(bajando ? 'Todavía se está descargando el plugin' : 'Para avisar falta el plugin ' + pluginVision + '. Está en Ajustes'); return }
@@ -577,11 +586,8 @@ Window {
         if (!puedeGrabar()) return
         const si = !grabaSola(actual)
         cfg.autoGrabar = si ? cfg.autoGrabar + actual + ',' : cfg.autoGrabar.replace(',' + actual + ',', ',')
-        const empezar = si && !vigilando              // sin vigilar no detecta nada
-        if (empezar) { vigilando = true; ultimaAlerta = '' }
         mensaje = ''
-        hablar(!si ? 'No graba sola' : !seVigila(actual) ? 'Graba sola al detectar, pero esta cámara tiene los avisos apagados: prendelos en Avisos'
-                                     : 'Graba sola al detectar' + (empezar ? '. Empieza a vigilar' : ''))
+        hablar(si ? 'Graba sola al detectar, mientras se vea en grande' : 'No graba sola')
     }
     function nombreVideo(archivo) {     // grabacion_2026-12-19_01-45-10_auto_Vereda.mp4
         const m = /^grabacion_\d+-(\d+)-(\d+)_(\d+)-(\d+)-\d+_(manual|auto)_(.+)\.mp4$/.exec(archivo)
@@ -615,6 +621,28 @@ Window {
         return red !== null
     }
     Timer { interval: 60000; repeat: true; triggeredOnStart: true; running: app.listo && cfg.mandarPc; onTriggered: app.revisarPc() }
+    // El indicador de arriba: pregunta seguido si wsrun contesta. Eso no necesita clave ni plugin
+    property bool pcPrendida: false
+    property var preguntaPc: null
+    onPcPrendidaChanged: if (pcPrendida && listo && cfg.mandarPc) revisarPc()
+    Timer { interval: 15000; repeat: true; triggeredOnStart: true; running: true; onTriggered: app.preguntarPc() }
+    function preguntarPc() {
+        if (preguntaPc !== null) {                // la anterior no tuvo respuesta en 15 segundos
+            const vieja = preguntaPc
+            preguntaPc = null
+            vieja.abort()
+            pcPrendida = false
+        }
+        const x = new XMLHttpRequest()
+        preguntaPc = x
+        x.onreadystatechange = function () {
+            if (x.readyState !== XMLHttpRequest.DONE || preguntaPc !== x) return
+            preguntaPc = null
+            pcPrendida = x.status === 200 && x.responseText.indexOf('"nonce"') >= 0
+        }
+        x.open('GET', pc.limpiar(pc.local, true) + '/mix/estado')
+        x.send()
+    }
     function revisarPc(listo) {
         if (subiendo !== '') return
         if (claveWsrun === '' || !prepararRed()) { if (listo) listo(false); return }
@@ -669,7 +697,7 @@ Window {
     function dondeEsta(n) {
         if (n === subiendo) return 'Pasando a la PC, ' + subido + ' %'
         if (enCelular(n)) return 'En el celular'
-        return pc.conectado ? 'En la PC' : 'En la PC, apagada'
+        return pcPrendida ? 'En la PC' : 'En la PC, apagada'
     }
     function borrarTemporal() { if (cfg.temporal !== '') { borrarLocal(cfg.temporal); cfg.temporal = '' } }
     function abrirVideo(n) {
@@ -696,13 +724,13 @@ Window {
         if (typeof plugins !== 'undefined' && red === null && !plugins.descargado(pluginRed)) return 'Falta el plugin para mandar archivos'
         if (subiendo !== '') return 'Pasando a la PC: ' + nombreVideo(subiendo) + ', ' + subido + ' %'
         if (errorPc !== '') return errorPc
-        return (pc.conectado ? 'PC encendida' + (pc.pc !== '' ? ': ' + pc.pc : '') : 'PC apagada o no contesta') + '. Videos en la PC: ' + enPc.length + '. En el celular: ' + videos.count
+        return (pcPrendida ? 'PC encendida' + (pc.pc !== '' ? ': ' + pc.pc : '') : 'PC apagada o no contesta') + '. Videos en la PC: ' + enPc.length + '. En el celular: ' + videos.count
     }
     function textoVideo() {
         const t = nombreVideo(nombreArchivo)
         if (video !== '') return t + (enCelular(nombreArchivo) ? '' : '. Está guardado en la PC')
         if (bajandoVideo >= 0) return t + '. Trayéndolo de la PC, ' + bajandoVideo + ' %'
-        return t + '. Se grabó y está guardado en la PC, no en el celular. ' + (pc.conectado ? 'No se pudo traer: ' + errorPc : 'Ahora la PC está apagada o no contesta')
+        return t + '. Se grabó y está guardado en la PC, no en el celular. ' + (pcPrendida ? 'No se pudo traer: ' + errorPc : 'Ahora la PC está apagada o no contesta')
     }
 
     // ---------- Fotos y videos guardados ----------
@@ -772,7 +800,8 @@ Window {
     // Acostado, el menú tapa las cámaras y se puede cerrar. Vertical está siempre a la vista
     readonly property bool menuAbierto: menuAcostado && acostado && !conVozSiempre && hayDvr && acceso !== 'mal'
     function salir() { Qt.quit() }
-    function atras() { const f = contenido.volver; if (f) f() }
+    function cerrarMenu() { menuAcostado = false }
+    function atras() { const f = contenido.atras || contenido.volver; if (f) f() }
     function nombreFecha(archivo) {     // alerta_2026-12-19_01-45-10_persona_Cámara-1.jpg
         const m = /^alerta_\d+-(\d+)-(\d+)_(\d+)-(\d+)-\d+_([^_]+)(?:_(.+))?\.jpg$/.exec(archivo)
         if (!m) return archivo
@@ -787,7 +816,7 @@ Window {
         const a = function (p) { return function () { ir(p) } }
         const siNo = function (x) { return x ? 'sí' : 'no' }
         if (pagina === 'lista') {
-            for (let i = 0; i < cfg.cantidad; i++) mas(nombreCam(i), function () { actual = i; ir('ver') })
+            for (let i = 0; i < cfg.cantidad; i++) if (conectadas.indexOf(i) >= 0) mas(nombreCam(i), function () { actual = i; ir('ver') })
             return { texto: '¿Cuál querés ver?', opciones: o, volver: a('inicio') }
         }
         if (pagina === 'ver') {
@@ -943,8 +972,8 @@ Window {
         }
         mas('Ajustes', a('ajustes'))
         return { texto: !hayDvr ? 'Cámaras. Faltan los datos del DVR' : acceso === 'mal' ? motivo : acceso === 'probando' ? 'Entrando al DVR...' : ultimaAlerta !== '' ? ultimaAlerta : vigilando ? (revisadas > 0 ? 'Vigilando. Imágenes revisadas: ' + revisadas : 'Empezando a vigilar...') : 'Cámaras',
-                 opciones: menuAbierto ? o.concat([{ t: 'Salir', f: salir }]) : o,
-                 tVolver: menuAbierto ? 'Cerrar el menú' : 'Salir', volver: menuAbierto ? function () { menuAcostado = false } : salir }
+                 opciones: menuAbierto ? o.concat([{ t: 'Cerrar el menú', f: cerrarMenu }]) : o,
+                 tVolver: 'Salir', volver: salir, atras: menuAbierto ? cerrarMenu : salir }
     }
     readonly property var filas: {
         const L = contenido.opciones
@@ -1080,15 +1109,24 @@ Window {
 
         // La mejor cantidad de columnas para imágenes de 16:9
         readonly property int columnas: {
+            const n = Math.max(1, app.conectadas.length)
             let mejor = 1, ancho = 0
-            for (let c = 1; c <= cfg.cantidad; c++) {
-                const w = Math.min(width / c, height / Math.ceil(cfg.cantidad / c) * 16 / 9)
+            for (let c = 1; c <= n; c++) {
+                const w = Math.min(width / c, height / Math.ceil(n / c) * 16 / 9)
                 if (w > ancho) { ancho = w; mejor = c }
             }
             return mejor
         }
-        readonly property int renglones: Math.ceil(cfg.cantidad / columnas)
+        readonly property int renglones: Math.ceil(Math.max(1, app.conectadas.length) / columnas)
 
+        Text {
+            anchors.centerIn: parent
+            visible: app.pagina === 'inicio' && app.acceso === 'ok' && camaras.count > 0 && app.conectadas.length === 0
+            text: 'Ninguna cámara conectada'
+            color: 'white'
+            font.pixelSize: app.fs
+            font.bold: true
+        }
         Repeater {
             id: camaras
             model: app.listo ? cfg.cantidad : 0
@@ -1112,28 +1150,33 @@ Window {
                 property double ultimoVehiculo: 0
                 property int luz: -1              // -1: no se sabe. Cerca de 0: el canal no tiene cámara
                 property int medidas: 0
-                readonly property bool conectada: !fallo && !(luz >= 0 && luz < 8) && (seVe || demora < 2)
+                readonly property bool conectada: !fallo && !(luz >= 0 && luz < 8)
+                readonly property int puesto: app.conectadas.indexOf(index)
+                property bool midiendo: true      // se mide la luz al conectar, para saber si el canal tiene cámara
                 property var grabador: null
                 property bool grabaAuto: false
+                // Grabar sola: únicamente mientras se la está viendo en grande. No depende de Vigilar
+                readonly property bool puedeSola: laGrande && app.enFrente && app.conGrabar && app.grabaSola(index)
                 property string archivoGrabando: ''
                 property double grabarHasta: 0
                 readonly property string estadoGrabar: grabador !== null ? grabador.estado : ''
                 readonly property bool ocupado: estadoGrabar !== ''
                 onOcupadoChanged: app.grabaciones += ocupado ? 1 : -1
-                visible: app.pagina === 'inicio'
-                x: (index % marco.columnas) * width
-                y: Math.floor(index / marco.columnas) * height
+                visible: app.pagina === 'inicio' && puesto >= 0
+                x: (Math.max(0, puesto) % marco.columnas) * width
+                y: Math.floor(Math.max(0, puesto) / marco.columnas) * height
                 width: marco.width / marco.columnas
                 height: marco.height / marco.renglones
                 color: 'black'
 
-                onUrlChanged: { seVe = false; fallo = false; demora = 0; tConectar.interval = 100 + index * 300; tConectar.restart() }
+                onUrlChanged: { seVe = false; fallo = false; midiendo = true; medidas = 0; demora = 0; tConectar.interval = 100 + index * 300; tConectar.restart() }
                 Component.onCompleted: {
                     // Menos demora entre lo que pasa y lo que se ve
                     try { mp.playbackOptions.playbackIntent = PlaybackOptions.PlaybackIntent.LowLatencyStreaming } catch (e) { console.log('ipcam: ' + e) }
                     tConectar.interval = 100 + index * 300
                     tConectar.restart()
                     crearVision()
+                    app.armadas++
                 }
                 function conectar() {
                     mp.stop()
@@ -1150,13 +1193,14 @@ Window {
                         if (ahora - ultimoVehiculo < 20000) return
                         ultimoVehiculo = ahora
                     }
-                    alerta = true
-                    tAlerta.restart()
-                    app.alertar(index, o, todos, primeros[o.id])
-                    if (app.grabaSola(index) && app.conGrabar) {
+                    if (vigila) {
+                        alerta = true
+                        tAlerta.restart()
+                        app.alertar(index, o, todos, primeros[o.id])
+                    }
+                    if (puedeSola) {
                         grabarHasta = ahora + 20000
-                        // Hasta dos a la vez: cada una ocupa el procesador y el Wi-Fi
-                        if (!ocupado && app.grabaciones < 2) grabar(true)
+                        if (!ocupado) grabar(true)
                     }
                 }
                 function grabar(sola) {
@@ -1184,11 +1228,11 @@ Window {
                 Timer {
                     interval: 1000
                     repeat: true
-                    running: cam.grabaAuto && cam.estadoGrabar === 'grabando'
+                    running: cam.grabaAuto && (cam.estadoGrabar === 'grabando' || cam.estadoGrabar === 'abriendo')
                     onTriggered: {
                         const ahora = Date.now()
                         if (cam.vistos.some(function (o) { return o.grupo === 'persona' })) cam.grabarHasta = Math.max(cam.grabarHasta, ahora + 10000)
-                        if (ahora > cam.grabarHasta || cam.grabador.segundos >= 180) cam.pararGrabar()
+                        if (ahora > cam.grabarHasta || cam.grabador.segundos >= 180 || !cam.puedeSola) cam.pararGrabar()
                     }
                 }
                 function crearVision() {
@@ -1204,21 +1248,21 @@ Window {
                     else v.zona = Qt.binding(function () { return app.zonaDe(app.areasDe(index)) })
                     v.ahorrar = Qt.binding(function () { return !cam.laGrande })
                     v.umbral = Qt.binding(function () { return cfg.certeza / 100 })
-                    v.vigilar = Qt.binding(function () { return cam.vigila })
-                    v.activo = Qt.binding(function () { return cam.vigila || cam.laGrande || app.conGrabar && cam.luz < 0 })
+                    v.vigilar = Qt.binding(function () { return cam.vigila || cam.puedeSola })
+                    v.activo = Qt.binding(function () { return cam.vigila || cam.laGrande || app.conGrabar && cam.midiendo })
                     v.objetosChanged.connect(function () {
                         const L = app.limpiar(v.objetos, index)
                         cam.vistos = L
                         if (cam.vigila) cam.analizadas++
                         if (v.milisegundos > 5) cam.lee = true
-                        if (typeof v.luz === 'number' && v.luz >= 0 && ++cam.medidas >= 5) cam.luz = v.luz
+                        if (typeof v.luz === 'number' && v.luz >= 0 && ++cam.medidas >= 5) { cam.luz = v.luz; cam.midiendo = false }
                         if (Object.keys(cam.primeros).length > 300) { cam.primeros = {}; cam.movidos = {} }
                         for (let i = 0; i < L.length; i++) {
                             const o = L[i]
                             if (o.grupo !== 'persona' && o.grupo !== 'vehículo') continue
                             app.ultimoVisto = o.nombre + ' ' + Math.round(o.confianza * 100) + ' % en ' + app.nombreCam(index) + ', ' + Qt.formatTime(new Date(), 'HH:mm:ss')
                             if (!cam.primeros[o.id]) { cam.primeros[o.id] = o; continue }      // dónde estaba al aparecer
-                            if (!cam.vigila || o.grupo !== 'vehículo' || cfg.avisar === 'solo personas' || cam.movidos[o.id] > 1) continue
+                            if (!(cam.vigila || cam.puedeSola) || o.grupo !== 'vehículo' || cfg.avisar === 'solo personas' || cam.movidos[o.id] > 1) continue
                             if (!app.seMovio(cam.primeros[o.id], o)) cam.movidos[o.id] = 0
                             else if ((cam.movidos[o.id] = (cam.movidos[o.id] || 0) + 1) === 2) cam.avisar(o, L)
                         }
@@ -1239,7 +1283,7 @@ Window {
                     running: cam.url !== ''
                     onTriggered: {
                         if (cam.cuadros !== cam.antes) { cam.demora = 0; cam.seVe = true; cam.fallo = false }
-                        else if (++cam.demora >= 3) cam.seVe = false
+                        else if (++cam.demora >= 3) { cam.seVe = false; cam.fallo = true }
                         cam.antes = cam.cuadros
                         if (cam.demora >= 5) cam.conectar()
                     }
@@ -1451,6 +1495,19 @@ Window {
             }
         }
     }
+    Rectangle {       // arriba, en el medio: verde si el servidor de la PC está prendido, rojo si no
+        visible: app.pagina === 'inicio' || app.enCamara
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: app.fs * 0.15
+        width: app.fs * 0.5
+        height: width
+        radius: width / 2
+        color: app.pcPrendida ? '#00d000' : 'red'
+        border.color: 'white'
+        border.width: 2
+        Accessible.role: Accessible.Indicator
+        Accessible.name: app.pcPrendida ? 'PC encendida' : 'PC apagada'
+    }
     MouseArea {       // arrastrar dibuja un área, tocar una la elige
         id: dibujo
         property real x0: 0
@@ -1496,17 +1553,17 @@ Window {
         property string leyenda: ''
         signal activado()
         visible: app.pagina === 'ver' && marco.visible
-        width: app.fs * 2.2
-        height: app.fs * 2
+        width: app.fb * 2.2
+        height: app.fb * 2
         color: 'black'
         opacity: toque.pressed ? 0.5 : 1
         border.color: 'white'
-        border.width: 3
-        radius: app.fs * 0.3
+        border.width: 2
+        radius: app.fb * 0.3
         Accessible.role: Accessible.Button
         Accessible.name: leyenda
         Accessible.onPressAction: activado()
-        MouseArea { id: toque; anchors.fill: parent; enabled: !app.explorar; onClicked: boton.activado() }
+        MouseArea { id: toque; anchors.fill: parent; anchors.margins: -app.fb * 0.5; enabled: !app.explorar; onClicked: boton.activado() }
     }
     BotonVista {      // arriba a la izquierda: volver
         x: marco.x
@@ -1514,9 +1571,9 @@ Window {
         visible: (app.enCamara || app.conArchivo) && marco.visible
         leyenda: app.pagina === 'areas' ? 'Listo, volver a la cámara' : app.conArchivo ? 'Volver a la lista' : 'Volver a todas las cámaras'
         onActivado: app.atras()
-        Rectangle { color: 'white'; width: app.fs * 1.2; height: app.fs * 0.22; anchors.centerIn: parent }
-        Rectangle { color: 'white'; width: app.fs * 0.75; height: app.fs * 0.22; x: app.fs * 0.45; y: app.fs * 0.65; rotation: -45 }
-        Rectangle { color: 'white'; width: app.fs * 0.75; height: app.fs * 0.22; x: app.fs * 0.45; y: app.fs * 1.13; rotation: 45 }
+        Rectangle { color: 'white'; width: app.fb * 1.2; height: app.fb * 0.22; anchors.centerIn: parent }
+        Rectangle { color: 'white'; width: app.fb * 0.75; height: app.fb * 0.22; x: app.fb * 0.45; y: app.fb * 0.65; rotation: -45 }
+        Rectangle { color: 'white'; width: app.fb * 0.75; height: app.fb * 0.22; x: app.fb * 0.45; y: app.fb * 1.13; rotation: 45 }
     }
     BotonVista {      // en una foto o un video, arriba a la derecha: compartir
         id: bCompartir
@@ -1525,27 +1582,27 @@ Window {
         y: marco.y
         leyenda: 'Compartir'
         onActivado: app.compartir()
-        Rectangle { color: 'white'; width: app.fs; height: app.fs * 0.14; x: app.fs * 0.6; y: app.fs * 0.68; rotation: -29 }
-        Rectangle { color: 'white'; width: app.fs; height: app.fs * 0.14; x: app.fs * 0.6; y: app.fs * 1.18; rotation: 29 }
+        Rectangle { color: 'white'; width: app.fb; height: app.fb * 0.14; x: app.fb * 0.6; y: app.fb * 0.68; rotation: -29 }
+        Rectangle { color: 'white'; width: app.fb; height: app.fb * 0.14; x: app.fb * 0.6; y: app.fb * 1.18; rotation: 29 }
         Repeater {
             model: [[0.65, 1], [1.55, 0.5], [1.55, 1.5]]
-            Rectangle { color: 'white'; width: app.fs * 0.48; height: width; radius: width / 2; x: app.fs * (modelData[0] - 0.24); y: app.fs * (modelData[1] - 0.24) }
+            Rectangle { color: 'white'; width: app.fb * 0.48; height: width; radius: width / 2; x: app.fb * (modelData[0] - 0.24); y: app.fb * (modelData[1] - 0.24) }
         }
     }
     BotonVista {      // al lado: borrar. También el área elegida
         visible: bCompartir.visible || app.pagina === 'areas' && app.areaElegida >= 0
-        x: marco.x + marco.width - width - (bCompartir.visible ? bCompartir.width + app.fs * 0.3 : 0)
+        x: marco.x + marco.width - width - (bCompartir.visible ? bCompartir.width + app.fb * 0.3 : 0)
         y: marco.y
         leyenda: 'Borrar'
         onActivado: { if (app.pagina === 'areas') app.borrarArea(); else { app.borrar = app.pagina; app.ir('borrar') } }
-        Rectangle { color: 'white'; width: app.fs * 0.4; height: app.fs * 0.14; x: app.fs * 0.9; y: app.fs * 0.34 }
-        Rectangle { color: 'white'; width: app.fs * 1.1; height: app.fs * 0.16; x: app.fs * 0.55; y: app.fs * 0.5 }
-        Rectangle { color: 'white'; width: app.fs * 0.8; height: app.fs * 0.9; x: app.fs * 0.7; y: app.fs * 0.74; radius: app.fs * 0.1 }
+        Rectangle { color: 'white'; width: app.fb * 0.4; height: app.fb * 0.14; x: app.fb * 0.9; y: app.fb * 0.34 }
+        Rectangle { color: 'white'; width: app.fb * 1.1; height: app.fb * 0.16; x: app.fb * 0.55; y: app.fb * 0.5 }
+        Rectangle { color: 'white'; width: app.fb * 0.8; height: app.fb * 0.9; x: app.fb * 0.7; y: app.fb * 0.74; radius: app.fb * 0.1 }
     }
     BotonVista {      // sobre AUTO: las áreas de esta cámara
         x: marco.x + marco.width - width
-        y: bAuto.y - height - app.fs * 0.3
-        width: tAreas.implicitWidth + app.fs
+        y: bAuto.y - height - app.fb * 0.3
+        width: tAreas.implicitWidth + app.fb
         leyenda: 'Áreas de detección: ' + app.textoAreas(app.actual)
         onActivado: app.ir('areas')
         Text {
@@ -1553,7 +1610,7 @@ Window {
             anchors.centerIn: parent
             text: 'ÁREAS: ' + (app.areasDe(app.actual).length || 'NO')
             color: 'white'
-            font.pixelSize: app.fs
+            font.pixelSize: app.fb
             font.bold: true
             Accessible.ignored: true
         }
@@ -1562,19 +1619,19 @@ Window {
         visible: (app.conArchivo || app.pagina === 'areas') && app.soloImagen
         x: marco.x
         y: marco.y + marco.height - height
-        width: Math.min(tGuardado.implicitWidth + app.fs, marco.width)
-        height: tGuardado.implicitHeight + app.fs * 0.4
+        width: Math.min(tGuardado.implicitWidth + app.fb, marco.width)
+        height: tGuardado.implicitHeight + app.fb * 0.4
         color: 'black'
         Text {
             id: tGuardado
             anchors.verticalCenter: parent.verticalCenter
-            x: app.fs * 0.5
-            width: parent.width - app.fs
+            x: app.fb * 0.5
+            width: parent.width - app.fb
             text: app.conArchivo || app.pagina === 'areas' ? app.textoArriba() : ''
             textFormat: Text.PlainText
             elide: Text.ElideRight
             color: 'white'
-            font.pixelSize: app.fs
+            font.pixelSize: app.fb
             font.bold: true
             Accessible.role: Accessible.StaticText
             Accessible.name: text
@@ -1586,13 +1643,13 @@ Window {
         readonly property int segundos: paso !== '' ? app.camActual.grabador.segundos : 0
         x: marco.x + marco.width - width
         y: marco.y
-        width: tGrabar.visible ? tGrabar.implicitWidth + app.fs * 2.4 : app.fs * 2.2
+        width: tGrabar.visible ? tGrabar.implicitWidth + app.fb * 2.4 : app.fb * 2.2
         leyenda: paso === '' ? 'Grabar' : 'Dejar de grabar'
         onActivado: app.alternarGrabar()
         Rectangle {       // redondo: grabar. Cuadrado: detener
-            x: app.fs * 0.5
+            x: app.fb * 0.5
             anchors.verticalCenter: parent.verticalCenter
-            width: app.fs * 1.2
+            width: app.fb * 1.2
             height: width
             radius: bGrabar.paso === '' ? width / 2 : 0
             color: 'red'
@@ -1600,11 +1657,11 @@ Window {
         Text {
             id: tGrabar
             visible: bGrabar.paso !== ''
-            x: app.fs * 1.9
+            x: app.fb * 1.9
             anchors.verticalCenter: parent.verticalCenter
             text: bGrabar.paso === 'grabando' ? Math.floor(bGrabar.segundos / 60) + ':' + ('0' + bGrabar.segundos % 60).slice(-2) : bGrabar.paso === 'abriendo' ? 'Abriendo' : 'Guardando'
             color: 'white'
-            font.pixelSize: app.fs
+            font.pixelSize: app.fb
             font.bold: true
             Accessible.ignored: true
         }
@@ -1614,16 +1671,16 @@ Window {
         readonly property bool puesto: app.grabaSola(app.actual)
         x: marco.x + marco.width - width
         y: marco.y + marco.height - height
-        width: tAuto.implicitWidth + app.fs
+        width: tAuto.implicitWidth + app.fb
         color: puesto ? 'white' : 'black'
-        leyenda: 'Grabar sola al detectar: ' + (puesto ? 'sí' : 'no')
+        leyenda: 'Grabar sola al detectar, en grande: ' + (puesto ? 'sí' : 'no')
         onActivado: app.alternarAuto()
         Text {
             id: tAuto
             anchors.centerIn: parent
             text: bAuto.puesto ? 'AUTO: SÍ' : 'AUTO: NO'
             color: bAuto.puesto ? 'black' : 'white'
-            font.pixelSize: app.fs
+            font.pixelSize: app.fb
             font.bold: true
             Accessible.ignored: true
         }
@@ -1633,29 +1690,29 @@ Window {
         visible: app.pagina === 'ver' && marco.visible
         x: marco.x
         y: marco.y + marco.height - height
-        width: Math.min(tNombre.implicitWidth + app.fs, marco.width - bAuto.width - app.fs * 0.5)
-        height: tNombre.implicitHeight + app.fs * 0.6
+        width: Math.min(tNombre.implicitWidth + app.fb, marco.width - bAuto.width - app.fb * 0.5)
+        height: tNombre.implicitHeight + app.fb * 0.6
         color: aNombre.pressed ? 'white' : 'black'
         border.color: 'white'
-        border.width: 3
-        radius: app.fs * 0.3
+        border.width: 2
+        radius: app.fb * 0.3
         Accessible.role: Accessible.Button
         Accessible.name: app.nombreCam(app.actual) + '. Cambiar el nombre'
         Accessible.onPressAction: app.escribir('nombre')
         Text {
             id: tNombre
             anchors.verticalCenter: parent.verticalCenter
-            x: app.fs * 0.5
-            width: parent.width - app.fs
+            x: app.fb * 0.5
+            width: parent.width - app.fb
             text: app.nombreCam(app.actual)
             textFormat: Text.PlainText
             elide: Text.ElideRight
             color: aNombre.pressed ? 'black' : 'white'
-            font.pixelSize: app.fs
+            font.pixelSize: app.fb
             font.bold: true
             Accessible.ignored: true
         }
-        MouseArea { id: aNombre; anchors.fill: parent; enabled: !app.explorar; onClicked: app.escribir('nombre') }
+        MouseArea { id: aNombre; anchors.fill: parent; anchors.margins: -app.fb * 0.5; enabled: !app.explorar; onClicked: app.escribir('nombre') }
     }
     Rectangle {
         visible: app.soloImagen && app.pagina === 'inicio'
@@ -1709,8 +1766,10 @@ Window {
         }
         Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 4; color: 'white' }
     }
-    Column {
+    Flow {            // acostado, en dos columnas: los botones quedan más grandes
         id: col
+        readonly property int columnas: app.acostado && rep.count > 1 ? 2 : 1
+        readonly property int renglones: Math.ceil(rep.count / columnas)
         visible: !app.soloImagen
         x: app.fs * 0.5
         y: Math.max(marco.visible ? marco.y + marco.height : 0, entrada.visible ? entrada.y + entrada.height : 0, cabeza.y + cabeza.height) + app.fs * 0.4
@@ -1724,8 +1783,9 @@ Window {
                 id: fila
                 readonly property string nombre: app.filas[index] ? app.filas[index].t : ''
                 readonly property bool esta: app.explorar && app.marcada === index + 1 || zona.pressed
-                width: col.width
-                height: Math.min(app.fs * 6, Math.max(0, (col.height - col.spacing * (rep.count - 1)) / rep.count))
+                // Si queda uno solo en el último renglón, lo ocupa todo
+                width: col.columnas === 1 || index === rep.count - 1 && index % 2 === 0 ? col.width : Math.floor((col.width - col.spacing) / 2)
+                height: Math.min(app.fs * 6, Math.max(0, (col.height - col.spacing * (col.renglones - 1)) / Math.max(1, col.renglones)))
                 color: esta ? 'white' : 'black'
                 border.color: 'white'
                 border.width: 4
