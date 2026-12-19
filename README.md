@@ -27,6 +27,8 @@ Los datos quedan guardados solo en el celular. **No escribir la clave en el cód
   diez segundos. También lo describe en voz alta: *"Vereda: una persona con una mochila, cerca, a la izquierda. Se acerca"*. Un auto que ya estaba estacionado no avisa.
 - **Avisos**: elegir si avisa por personas, por vehículos o por los dos, qué cámaras avisan, y si vibra, si habla o las dos cosas.
   Las fotos quedan en `Documents/CamarasDVR`.
+- **Ajustes > Certeza mínima**: de 20 a 90 %, empieza en 35 %. Si no avisa, bajarla. Si avisa por cosas que no son, subirla. Mientras
+  vigila, en la grilla se ve con qué porcentaje reconoce a cada uno.
 - Se puede bloquear el celular mientras vigila, pero no cerrar Runik. Gasta batería: conviene dejarlo enchufado.
 
 Si en Runik está elegido el modo para no videntes, las opciones se escuchan al pasar un dedo y se eligen con doble toque

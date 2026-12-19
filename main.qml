@@ -65,6 +65,7 @@ Window {
         property string sinVigilar: ','           // cámaras que no avisan: ",2,5,"
         property string avisar: 'personas y vehículos'
         property bool vibrar: true
+        property int certeza: 35                  // por ciento. Lo que el detector ve con menos, no cuenta
         property string voz: ''                   // 'no': solo vibra
     }
     readonly property bool conVoz: cfg.voz !== 'no'
@@ -320,7 +321,7 @@ Window {
              + (formato !== '' ? 'Video ' + formato + '. ' : '') + 'Cámaras con imagen: ' + n + ' de ' + cfg.cantidad + '. '
              + (ultimoError !== '' ? 'Último error: ' + ultimoError + '. ' : '') + (!conVision ? 'Sin plugin de visión.'
                 : 'Plugin de visión ' + plugins.version(pluginVision) + (falla !== '' ? ', error: ' + falla : '') + '. Vigilar: ' + (vigilando ? 'sí, ' + revisadas + ' imágenes revisadas' : 'no')
-                + '. Cámaras donde vio movimiento: ' + cambios + '. Tarda ' + ms + ' milisegundos. Último visto: ' + (ultimoVisto || 'nada') + '.')
+                + '. Cámaras donde vio movimiento: ' + cambios + '. Certeza mínima: ' + cfg.certeza + ' %. Tarda ' + ms + ' milisegundos. Último visto: ' + (ultimoVisto || 'nada') + '.')
     }
 
     // ---------- Vigilar ----------
@@ -525,9 +526,17 @@ Window {
                 mas('Descargar el plugin para avisar', function () { bajando = true; avisar('Descargando...'); plugins.instalar(pluginVision) })
             if (listo && !hayVideo && !bajando && typeof plugins !== 'undefined')
                 mas('Descargar el plugin de video, para ver mejor en grande', function () { bajando = true; avisar('Descargando. Son varias decenas de megas...'); plugins.instalar(pluginVideo) })
+            mas('Certeza mínima: ' + cfg.certeza + ' %', a('certeza'))
             if (hayDvr) mas('Estado de la conexión', a('estado'))
             mas('Cómo se usa', a('ayuda'))
             return { texto: 'Ajustes', opciones: o, volver: a('inicio') }
+        }
+        if (pagina === 'certeza') {
+            const poner = function (x) { return function () { cfg.certeza = Math.max(20, Math.min(90, x)); leer(cfg.certeza + ' por ciento') } }
+            if (cfg.certeza < 90) mas('Subir: se equivoca menos', poner(cfg.certeza + 5))
+            if (cfg.certeza > 20) mas('Bajar: detecta más', poner(cfg.certeza - 5))
+            if (cfg.certeza !== 35) mas('Dejarla en 35 %', poner(35))
+            return { texto: 'Certeza mínima: ' + cfg.certeza + ' %' + (ultimoVisto !== '' ? '. Último visto: ' + ultimoVisto : ''), opciones: o, volver: a('ajustes') }
         }
         if (pagina === 'estado') {
             mas('Probar de nuevo', function () { probar(); leer('Probando') })
@@ -751,12 +760,13 @@ Window {
                     if (!app.conVision) return
                     let v = null
                     try {
-                        v = Qt.createQmlObject('import runik.Vision; Vision { activo: false; modelo: "rapido"; porSegundo: 3; umbral: 0.35 }', cam, 'vision')
+                        v = Qt.createQmlObject('import runik.Vision; Vision { activo: false; modelo: "rapido"; porSegundo: 3 }', cam, 'vision')
                     } catch (e) { app.avisar('No se pudo iniciar el plugin: ' + e); return }
                     v.carpetaFotos = app.carpetaFotos
                     v.etiqueta = Qt.binding(function () { return app.nombreCam(index) })
                     v.avisarPor = Qt.binding(function () { return app.avisos.find(function (x) { return x.n === cfg.avisar }).l })
                     v.ahorrar = Qt.binding(function () { return !cam.laGrande })
+                    v.umbral = Qt.binding(function () { return cfg.certeza / 100 })
                     v.vigilar = Qt.binding(function () { return cam.vigila })
                     v.activo = Qt.binding(function () { return cam.vigila || cam.laGrande })
                     v.objetosChanged.connect(function () {      // dónde estaba cada uno al aparecer
