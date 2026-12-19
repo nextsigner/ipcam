@@ -1,7 +1,7 @@
 # ipcam
 
 App para [Runik](https://github.com/nextsigner/runik) que muestra en el celular las **cámaras de un DVR** y **vibra
-cuando se mueve una persona o un vehículo**. No avisa por perros ni otros animales. Está hecha en QML para Qt 6.
+cuando aparece una persona o un vehículo**. No avisa por perros ni otros animales. Está hecha en QML para Qt 6.
 
 Runik es una aplicación de Android que abre apps hechas en QML desde GitHub.
 
@@ -23,8 +23,8 @@ Los datos quedan guardados solo en el celular. **No escribir la clave en el cód
 ## Usarla
 
 - **Celular vertical**: las cámaras y el menú. **Acostado**: solo las cámaras. Al tocar una se ve en grande.
-- **Vigilar**: avisa cuando algo se mueve. **Dos vibraciones: una persona. Una larga: un vehículo.** La cámara queda en rojo
-  diez segundos. También lo describe en voz alta: *"Vereda: una persona con una mochila, cerca, a la izquierda. Se acerca"*. Un auto estacionado no avisa; si arranca, sí.
+- **Vigilar**: avisa cuando alguien queda a la vista alrededor de un segundo. Arriba se ve cuántas imágenes lleva revisadas. **Dos vibraciones: una persona. Una larga: un vehículo.** La cámara queda en rojo
+  diez segundos. También lo describe en voz alta: *"Vereda: una persona con una mochila, cerca, a la izquierda. Se acerca"*. Un auto que ya estaba estacionado no avisa.
 - **Avisos**: elegir si avisa por personas, por vehículos o por los dos, qué cámaras avisan, y si vibra, si habla o las dos cosas.
   Las fotos quedan en `Documents/CamarasDVR`.
 - Se puede bloquear el celular mientras vigila, pero no cerrar Runik. Gasta batería: conviene dejarlo enchufado.

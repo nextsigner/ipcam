@@ -42,6 +42,8 @@ Window {
     property string foto: ''
     property string campo: ''                     // lo que se está escribiendo
     property string ultimaAlerta: ''
+    property string ultimoVisto: ''               // aunque no haya avisado
+    property int revisadas: 0
     property var mpv: null
     property bool mpvFallo: false
     property bool mpvAnduvo: false
@@ -72,9 +74,10 @@ Window {
         { n: 'Hikvision', es: /\/Streaming\/Channels\//i, f: function (c, g) { return '/Streaming/Channels/' + c + (g ? '01' : '02') } },
         { n: 'h264/ch1', es: /\/h-?264\/ch/i, f: function (c, g) { return '/h264/ch' + c + '/' + (g ? 'main' : 'subs') + '/av_stream' } }]
     readonly property var cantidades: [1, 2, 4, 6, 8, 9, 16]
+    // Por nombre y no por "vehiculos": ese grupo incluye trenes y aviones, que en un patio son siempre un error
     readonly property var avisos: [
-        { n: 'personas y vehículos', l: ['personas', 'vehiculos'] }, { n: 'solo personas', l: ['personas'] },
-        { n: 'solo vehículos', l: ['vehiculos'] }]
+        { n: 'personas y vehículos', l: ['personas', 'auto', 'moto', 'colectivo', 'camión', 'bicicleta'] }, { n: 'solo personas', l: ['personas'] },
+        { n: 'solo vehículos', l: ['auto', 'moto', 'colectivo', 'camión', 'bicicleta'] }]
     readonly property var campos: ({
         ip: 'Dirección IP del DVR, por ejemplo 192.168.1.50',
         puerto: 'Puerto RTSP. Casi siempre es 554. No es el de la página web ni el del servidor',
@@ -303,12 +306,21 @@ Window {
     }
     // Para la pantalla Estado: sin la clave
     function estado() {
-        let n = 0
-        for (let i = 0; i < camaras.count; i++) if (camaras.itemAt(i) && camaras.itemAt(i).seVe) n++
+        let n = 0, cambios = 0, falla = '', ms = 0
+        for (let i = 0; i < camaras.count; i++) {
+            const c = camaras.itemAt(i)
+            if (!c) continue
+            if (c.seVe) n++
+            if (c.huboCambios) cambios++
+            if (c.vision && c.vision.error !== '') falla = c.vision.error
+            if (c.vision) ms = Math.max(ms, c.vision.milisegundos)
+        }
         return 'DVR ' + cfg.marca + ' en ' + cfg.ip + ', puerto ' + cfg.puerto + '. '
              + (acceso === 'ok' ? 'Aceptó los datos. ' : acceso === 'probando' ? 'Probando. ' : motivo !== '' ? motivo + '. ' : 'Sin probar. ')
              + (formato !== '' ? 'Video ' + formato + '. ' : '') + 'Cámaras con imagen: ' + n + ' de ' + cfg.cantidad + '. '
-             + (ultimoError !== '' ? 'Último error: ' + ultimoError + '. ' : '') + (conVision ? 'Plugin de visión listo.' : 'Sin plugin de visión.')
+             + (ultimoError !== '' ? 'Último error: ' + ultimoError + '. ' : '') + (!conVision ? 'Sin plugin de visión.'
+                : 'Plugin de visión ' + plugins.version(pluginVision) + (falla !== '' ? ', error: ' + falla : '') + '. Vigilar: ' + (vigilando ? 'sí, ' + revisadas + ' imágenes revisadas' : 'no')
+                + '. Cámaras donde vio movimiento: ' + cambios + '. Tarda ' + ms + ' milisegundos. Último visto: ' + (ultimoVisto || 'nada') + '.')
     }
 
     // ---------- Vigilar ----------
@@ -317,7 +329,7 @@ Window {
         vigilando = !vigilando
         ultimaAlerta = ''
         mensaje = ''
-        leer(vigilando ? 'Vigilando. Avisa si se mueve ' + (cfg.avisar === 'solo personas' ? 'una persona' : cfg.avisar === 'solo vehículos' ? 'un vehículo' : 'una persona o un vehículo')
+        leer(vigilando ? 'Vigilando. Avisa si aparece ' + (cfg.avisar === 'solo personas' ? 'una persona' : cfg.avisar === 'solo vehículos' ? 'un vehículo' : 'una persona o un vehículo')
                        : 'Vigilancia detenida')
     }
     // Las cámaras son de la red: se puede seguir con la pantalla apagada
@@ -375,6 +387,20 @@ Window {
         tCola.restart()
     }
     Timer { id: tCola; onTriggered: app.seguirCola() }
+    // Muestra que está trabajando, o avisa que no
+    Timer {
+        property int vueltas: 0
+        interval: 3000
+        repeat: true
+        running: app.vigilando
+        onRunningChanged: { vueltas = 0; app.revisadas = 0; for (let i = 0; i < camaras.count; i++) camaras.itemAt(i).analizadas = 0 }
+        onTriggered: {
+            let n = 0
+            for (let i = 0; i < camaras.count; i++) n += camaras.itemAt(i).analizadas
+            app.revisadas = n
+            if (++vueltas === 7 && n === 0) app.avisar('No está vigilando: el plugin no recibe imágenes. Mirá Ajustes, Estado de la conexión')
+        }
+    }
     // Persona: dos veces. Vehículo: una larga.
     function vibrar(grupo) {
         if (typeof dispositivo !== 'undefined') dispositivo.vibrarPatron(grupo === 'persona' ? [0, 500, 250, 500] : [0, 1300])
@@ -531,7 +557,7 @@ Window {
         }
         if (pagina === 'ayuda') {
             return { texto: 'El celular tiene que estar en la misma red Wi-Fi que el DVR. Acostado se ven solo las cámaras: un toque agranda una y otro toque vuelve. '
-                          + 'Vigilar avisa cuando una persona o un vehículo se mueve. Persona: vibra dos veces. Vehículo: una vibración larga. También dice qué cámara es, qué ve, dónde está y para dónde va. '
+                          + 'Vigilar avisa cuando aparece una persona o un vehículo. Persona: vibra dos veces. Vehículo: una vibración larga. También dice qué cámara es, qué ve, dónde está y para dónde va. '
                           + 'Se puede apagar la pantalla, pero no cerrar Runik. Puede equivocarse o no ver algo, sobre todo de noche o de lejos: no reemplaza a una alarma.',
                      largo: true, opciones: o, volver: a('ajustes') }
         }
@@ -544,7 +570,7 @@ Window {
             mas('Avisos', a('avisos'))
         }
         mas('Ajustes', a('ajustes'))
-        return { texto: !hayDvr ? 'Cámaras. Faltan los datos del DVR' : acceso === 'mal' ? motivo : acceso === 'probando' ? 'Entrando al DVR...' : ultimaAlerta !== '' ? ultimaAlerta : vigilando ? 'Vigilando' : 'Cámaras',
+        return { texto: !hayDvr ? 'Cámaras. Faltan los datos del DVR' : acceso === 'mal' ? motivo : acceso === 'probando' ? 'Entrando al DVR...' : ultimaAlerta !== '' ? ultimaAlerta : vigilando ? (revisadas > 0 ? 'Vigilando. Imágenes revisadas: ' + revisadas : 'Empezando a vigilar...') : 'Cámaras',
                  opciones: o, tVolver: 'Cerrar', volver: function () { Qt.quit() } }
     }
     readonly property var filas: {
@@ -695,6 +721,8 @@ Window {
                 property bool fallo: false        // el DVR no contestó o no dejó entrar
                 property bool alerta: false
                 property var primeros: ({})
+                property int analizadas: 0        // imágenes que revisó el plugin
+                property bool huboCambios: false  // alguna vez vio moverse algo: lee bien las imágenes
                 visible: app.pagina === 'inicio'
                 x: (index % marco.columnas) * width
                 y: Math.floor(index / marco.columnas) * height
@@ -723,7 +751,7 @@ Window {
                     if (!app.conVision) return
                     let v = null
                     try {
-                        v = Qt.createQmlObject('import runik.Vision; Vision { activo: false; modelo: "rapido"; porSegundo: 2; soloEnMovimiento: true }', cam, 'vision')
+                        v = Qt.createQmlObject('import runik.Vision; Vision { activo: false; modelo: "rapido"; porSegundo: 3; umbral: 0.35 }', cam, 'vision')
                     } catch (e) { app.avisar('No se pudo iniciar el plugin: ' + e); return }
                     v.carpetaFotos = app.carpetaFotos
                     v.etiqueta = Qt.binding(function () { return app.nombreCam(index) })
@@ -733,6 +761,9 @@ Window {
                     v.activo = Qt.binding(function () { return cam.vigila || cam.laGrande })
                     v.objetosChanged.connect(function () {      // dónde estaba cada uno al aparecer
                         const L = v.objetos
+                        if (cam.vigila) cam.analizadas++
+                        if (v.movimiento > 0) cam.huboCambios = true
+                        for (let i = 0; i < L.length; i++) if (L[i].grupo === 'persona' || L[i].grupo === 'vehículo') app.ultimoVisto = L[i].nombre + ' ' + Math.round(L[i].confianza * 100) + ' % en ' + app.nombreCam(index) + ', ' + Qt.formatTime(new Date(), 'HH:mm:ss')
                         if (Object.keys(cam.primeros).length > 300) cam.primeros = {}
                         for (let i = 0; i < L.length; i++) if (!cam.primeros[L[i].id]) cam.primeros[L[i].id] = L[i]
                     })
@@ -790,6 +821,14 @@ Window {
                         color: 'transparent'
                         border.color: 'yellow'
                         border.width: 2
+                        Text {
+                            anchors.bottom: parent.top
+                            text: modelData.nombre + ' ' + Math.round(modelData.confianza * 100) + ' %'
+                            color: 'yellow'
+                            font.pixelSize: app.fs * 0.5
+                            font.bold: true
+                            Accessible.ignored: true
+                        }
                     }
                 }
                 Text {
