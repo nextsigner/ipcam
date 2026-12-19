@@ -26,7 +26,8 @@ Window {
     readonly property bool acostado: width > height
     readonly property bool enFrente: Qt.application.state === Qt.ApplicationActive
     readonly property bool hayDvr: cfg.ip !== ''
-    readonly property bool soloImagen: acostado && !conVozSiempre && hayDvr && acceso !== 'mal' && (pagina === 'ver' || pagina === 'inicio' && !menuAcostado)
+    readonly property bool conArchivo: pagina === 'foto' || pagina === 'video'      // mirando algo guardado
+    readonly property bool soloImagen: acostado && !conVozSiempre && (conArchivo || hayDvr && acceso !== 'mal' && (pagina === 'ver' || pagina === 'inicio' && !menuAcostado))
 
     property bool listo: false                    // ya se sabe qué plugins hay: se pueden abrir las cámaras
     property bool conVision: false
@@ -99,8 +100,8 @@ Window {
     Component.onDestruction: if (typeof dispositivo !== 'undefined') { dispositivo.segundoPlano(false); dispositivo.pantallaEncendida = false }
     // El Escape del teclado hace lo mismo que el botón atrás de Android
     Shortcut { sequence: 'Escape'; onActivated: app.close() }
-    Shortcut { sequence: 'Right'; enabled: app.pagina === 'ver'; onActivated: app.cambiarCamara(1) }
-    Shortcut { sequence: 'Left'; enabled: app.pagina === 'ver'; onActivated: app.cambiarCamara(-1) }
+    Shortcut { sequence: 'Right'; enabled: app.pagina === 'ver' || app.conArchivo; onActivated: app.pasar(1) }
+    Shortcut { sequence: 'Left'; enabled: app.pagina === 'ver' || app.conArchivo; onActivated: app.pasar(-1) }
     Shortcut { sequence: 'Space'; enabled: app.pagina === 'ver'; autoRepeat: false; onActivated: app.alternarGrabar() }
     onClosing: (c) => { if (pagina !== 'inicio') { c.accepted = false; atras() } }
 
@@ -527,9 +528,37 @@ Window {
     }
     property string video: ''                     // el que se está mirando
     function verVideo() { grande = ''; Qt.callLater(function () { if (pagina === 'video') grande = video }) }
-    function borrarVideo() {
-        if (typeof unik !== 'undefined') unik.deleteFile(decodeURIComponent(video.replace(/^file:\/\//, '')))
-        ir('videos')
+    // ---------- Fotos y videos guardados ----------
+    function pasar(paso) { if (conArchivo) cambiarArchivo(paso); else cambiarCamara(paso) }
+    readonly property string guardado: pagina === 'video' || pagina === 'borrar' && borrar === 'video' ? video : foto
+    property string borrar: 'video'               // qué se va a borrar: 'foto' o 'video'
+    function nombreGuardado() {
+        const n = guardado.substring(guardado.lastIndexOf('/') + 1)
+        return guardado === video && video !== '' ? nombreVideo(n) : nombreFecha(n)
+    }
+    // Van del más nuevo al más viejo, como en las listas
+    function cambiarArchivo(paso) {
+        const L = pagina === 'video' ? videos : fotos
+        const n = guardado.substring(guardado.lastIndexOf('/') + 1)
+        let k = -1
+        for (let i = 0; i < L.count && k < 0; i++) if (L.get(i, 'fileName') === n) k = i
+        const otro = k < 0 ? 0 : k + paso
+        if (otro < 0 || otro >= L.count) {
+            hablar(L.count === 0 ? 'No hay más' : (paso > 0 ? 'Es el más viejo' : 'Es el más nuevo'))
+            return
+        }
+        const ruta = carpetaFotos + '/' + L.get(otro, 'fileName')
+        mensaje = ''
+        if (pagina === 'video') { video = ruta; verVideo() } else foto = ruta
+        hablar(nombreGuardado())
+    }
+    function compartir() {
+        const si = typeof AndroidShare !== 'undefined' && AndroidShare.compartirArchivo(guardado, pagina === 'video' ? 'video/mp4' : 'image/jpeg', nombreGuardado())
+        if (!si) { mensaje = 'No se pudo compartir'; hablar(mensaje) }
+    }
+    function borrarGuardado() {
+        if (typeof unik !== 'undefined') unik.deleteFile(decodeURIComponent(guardado.replace(/^file:\/\//, '')))
+        ir(borrar === 'video' ? 'videos' : 'alertas')
         leer('Borrado')
     }
     Timer { id: tGrande; interval: 4000; onTriggered: app.abrirGrande() }
@@ -618,16 +647,20 @@ Window {
             }
             return { texto: videos.count > 0 ? 'Videos, del más nuevo al más viejo' : 'No hay videos grabados', opciones: o, volver: a('avisos') }
         }
-        if (pagina === 'video') {
-            mas('Verlo de nuevo', verVideo)
-            mas('Borrarlo', a('borrar'))
-            return { texto: nombreVideo(video.substring(video.lastIndexOf('/') + 1)), opciones: o, volver: a('videos') }
+        if (conArchivo) {
+            if (pagina === 'video') mas('Verlo de nuevo', verVideo)
+            if (conVozSiempre) {          // a los demás les alcanza con deslizar y con los íconos
+                mas('Siguiente', function () { cambiarArchivo(1) })
+                mas('Anterior', function () { cambiarArchivo(-1) })
+                mas('Compartir', compartir)
+            }
+            mas('Borrar', function () { borrar = pagina; ir('borrar') })
+            return { texto: nombreGuardado(), opciones: o, volver: a(pagina === 'video' ? 'videos' : 'alertas') }
         }
         if (pagina === 'borrar') {
-            mas('Sí, borrarlo', borrarVideo)
-            return { texto: '¿Borrar este video? ' + nombreVideo(video.substring(video.lastIndexOf('/') + 1)), opciones: o, tVolver: 'No, dejarlo', volver: a('video') }
+            mas('Sí, borrar', borrarGuardado)
+            return { texto: '¿Borrar ' + (borrar === 'video' ? 'este video' : 'esta foto') + '? ' + nombreGuardado(), opciones: o, tVolver: 'No, dejar', volver: a(borrar) }
         }
-        if (pagina === 'foto') return { texto: nombreFecha(foto.substring(foto.lastIndexOf('/') + 1)), opciones: o, volver: a('alertas') }
         if (pagina === 'ajustes') {
             mas('Datos del DVR', a('dvr'))
             mas('Cantidad de cámaras: ' + cfg.cantidad, function () {
@@ -796,7 +829,7 @@ Window {
     }
 
     // ---------- Lo que se ve ----------
-    readonly property bool conImagen: hayDvr && acceso !== 'mal' && (pagina === 'inicio' || pagina === 'ver') || pagina === 'foto' || pagina === 'video'
+    readonly property bool conImagen: hayDvr && acceso !== 'mal' && (pagina === 'inicio' || pagina === 'ver') || conArchivo
     Text {
         id: cabeza
         visible: !app.soloImagen
@@ -1153,18 +1186,21 @@ Window {
             }
         }
     }
-    // En grande: deslizar para los costados cambia de cámara, con el dedo o con el mouse
+    // En grande: deslizar para los costados cambia de cámara, de foto o de video, con el dedo o con el mouse
     MouseArea {
         property real desde: 0
         x: marco.x
         y: marco.y
         width: marco.width
         height: marco.height
-        visible: app.pagina === 'ver' && marco.visible
+        visible: (app.pagina === 'ver' || app.conArchivo) && marco.visible
         enabled: visible && !app.explorar
         preventStealing: true
         onPressed: (m) => { desde = m.x }
-        onReleased: (m) => { if (Math.abs(m.x - desde) > width * 0.12) app.cambiarCamara(m.x < desde ? 1 : -1) }
+        onReleased: (m) => {
+            if (Math.abs(m.x - desde) > width * 0.12) app.pasar(m.x < desde ? 1 : -1)
+            else if (app.pagina === 'video') app.verVideo()      // un toque: de nuevo
+        }
     }
     component BotonVista: Rectangle {
         id: boton
@@ -1186,11 +1222,58 @@ Window {
     BotonVista {      // arriba a la izquierda: volver
         x: marco.x
         y: marco.y
-        leyenda: 'Volver a todas las cámaras'
+        visible: (app.pagina === 'ver' || app.conArchivo) && marco.visible
+        leyenda: app.conArchivo ? 'Volver a la lista' : 'Volver a todas las cámaras'
         onActivado: app.atras()
         Rectangle { color: 'white'; width: app.fs * 1.2; height: app.fs * 0.22; anchors.centerIn: parent }
         Rectangle { color: 'white'; width: app.fs * 0.75; height: app.fs * 0.22; x: app.fs * 0.45; y: app.fs * 0.65; rotation: -45 }
         Rectangle { color: 'white'; width: app.fs * 0.75; height: app.fs * 0.22; x: app.fs * 0.45; y: app.fs * 1.13; rotation: 45 }
+    }
+    BotonVista {      // en una foto o un video, arriba a la derecha: compartir
+        id: bCompartir
+        visible: app.conArchivo && marco.visible
+        x: marco.x + marco.width - width
+        y: marco.y
+        leyenda: 'Compartir'
+        onActivado: app.compartir()
+        Rectangle { color: 'white'; width: app.fs; height: app.fs * 0.14; x: app.fs * 0.6; y: app.fs * 0.68; rotation: -29 }
+        Rectangle { color: 'white'; width: app.fs; height: app.fs * 0.14; x: app.fs * 0.6; y: app.fs * 1.18; rotation: 29 }
+        Repeater {
+            model: [[0.65, 1], [1.55, 0.5], [1.55, 1.5]]
+            Rectangle { color: 'white'; width: app.fs * 0.48; height: width; radius: width / 2; x: app.fs * (modelData[0] - 0.24); y: app.fs * (modelData[1] - 0.24) }
+        }
+    }
+    BotonVista {      // al lado: borrar
+        visible: bCompartir.visible
+        x: bCompartir.x - width - app.fs * 0.3
+        y: marco.y
+        leyenda: 'Borrar'
+        onActivado: { app.borrar = app.pagina; app.ir('borrar') }
+        Rectangle { color: 'white'; width: app.fs * 0.4; height: app.fs * 0.14; x: app.fs * 0.9; y: app.fs * 0.34 }
+        Rectangle { color: 'white'; width: app.fs * 1.1; height: app.fs * 0.16; x: app.fs * 0.55; y: app.fs * 0.5 }
+        Rectangle { color: 'white'; width: app.fs * 0.8; height: app.fs * 0.9; x: app.fs * 0.7; y: app.fs * 0.74; radius: app.fs * 0.1 }
+    }
+    Rectangle {       // acostado no hay título: el nombre va abajo
+        visible: app.conArchivo && app.soloImagen
+        x: marco.x
+        y: marco.y + marco.height - height
+        width: Math.min(tGuardado.implicitWidth + app.fs, marco.width)
+        height: tGuardado.implicitHeight + app.fs * 0.4
+        color: 'black'
+        Text {
+            id: tGuardado
+            anchors.verticalCenter: parent.verticalCenter
+            x: app.fs * 0.5
+            width: parent.width - app.fs
+            text: app.conArchivo ? app.textoArriba() : ''
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            color: 'white'
+            font.pixelSize: app.fs
+            font.bold: true
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
+        }
     }
     BotonVista {      // arriba a la derecha: grabar
         id: bGrabar

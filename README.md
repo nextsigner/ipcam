@@ -39,8 +39,13 @@ Los datos quedan guardados solo en el celular. **No escribir la clave en el cód
 | Teclado | Qué hace |
 |---|---|
 | Escape | Lo mismo que el botón atrás de Android |
-| Flechas a los costados | Cambia de cámara, viendo una en grande. Saltea las que no tienen imagen |
+| Flechas a los costados | Cambia de cámara, viendo una en grande. Saltea las que no tienen imagen. En una foto o un video, pasa a otro |
 | Barra espaciadora | Empieza o termina de grabar la que se está viendo |
+
+### Fotos y videos guardados
+
+Al mirar uno, deslizando o con las flechas del teclado se pasa al siguiente o al anterior, del más nuevo al más viejo. Los íconos de
+arriba a la derecha son para compartirlo (WhatsApp, correo y demás) y para borrarlo. Un toque en el video lo empieza de nuevo.
 
 ### Grabaciones
 
