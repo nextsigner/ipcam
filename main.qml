@@ -1,0 +1,751 @@
+import QtQuick
+import QtCore
+import QtMultimedia
+import Qt.labs.folderlistmodel
+
+// Cámaras de un DVR por RTSP, con aviso cuando se mueve una persona o un vehículo. Se abre con Runik.
+// Con el celular vertical: la grilla y el menú. Acostado: solo las cámaras, y un toque agranda una.
+//  - Con el modo para no videntes de Runik: al pasar un dedo dice lo que hay y el doble toque elige.
+Window {
+    id: app
+    visible: true
+    width: 540
+    height: 960
+    visibility: Qt.platform.os === 'android' ? Window.FullScreen : Window.Windowed
+    title: "Cámaras"
+    color: 'black'
+
+    readonly property string pluginVision: "runik-vision-plugin"   // reconoce personas y vehículos
+    readonly property string pluginVideo: "runik-video-plugin"     // opcional: para ver una cámara en grande
+    readonly property int msDobleToque: 1200      // igual que en paula-fitness
+    readonly property int fs: Math.min(width, height) * 0.06
+    readonly property bool hayTalkback: typeof accesibilidad !== 'undefined' && accesibilidad.talkback === true
+    readonly property bool explorar: runik.noVidente && !hayTalkback
+    readonly property bool conVozSiempre: runik.noVidente || hayTalkback
+    readonly property bool acostado: width > height
+    readonly property bool enFrente: Qt.application.state === Qt.ApplicationActive
+    readonly property bool hayDvr: cfg.ip !== ''
+    readonly property bool soloImagen: acostado && !conVozSiempre && hayDvr && (pagina === 'ver' || pagina === 'inicio' && !menuAcostado)
+
+    property bool listo: false                    // ya se sabe qué plugins hay: se pueden abrir las cámaras
+    property bool conVision: false
+    property bool hayVideo: false
+    property bool bajando: false
+    property string pagina: 'inicio'
+    property int hoja: 0
+    property int marcada: -1                      // lo último que se dijo: 0 el texto, 1 en adelante las opciones
+    property string mensaje: ''
+    property bool menuAcostado: false
+    property bool vigilando: false
+    property int actual: 0                        // la cámara que se ve en grande
+    property string foto: ''
+    property string campo: ''                     // lo que se está escribiendo
+    property string ultimaAlerta: ''
+    property var mpv: null
+    property bool mpvFallo: false
+    property bool mpvAnduvo: false
+    property string grande: ''                    // la dirección que abre el reproductor de Qt
+    readonly property string carpetaFotos: '' + StandardPaths.writableLocation(StandardPaths.DocumentsLocation) + '/CamarasDVR'
+
+    // El modo elegido en Runik (Main.qml, Settings "apps")
+    Settings { id: runik; property bool noVidente: false }
+    Settings {
+        id: cfg
+        category: 'runik_ipcam'
+        property string ip: ''
+        property int puerto: 554
+        property string usuario: 'admin'
+        property string clave: ''
+        property int cantidad: 6
+        property string nombres: '{}'
+        property string sinVigilar: ','           // cámaras que no avisan: ",2,5,"
+        property string avisar: 'personas y vehículos'
+        property bool vibrar: true
+        property string voz: ''                   // '': solo en el modo para no videntes
+    }
+    readonly property bool conVoz: cfg.voz === '' ? conVozSiempre : cfg.voz === 'si'
+    readonly property var cantidades: [1, 2, 4, 6, 8, 9, 16]
+    readonly property var avisos: [
+        { n: 'personas y vehículos', l: ['personas', 'vehiculos'] }, { n: 'solo personas', l: ['personas'] },
+        { n: 'solo vehículos', l: ['vehiculos'] }]
+    readonly property var campos: ({
+        ip: 'Dirección IP del DVR, por ejemplo 192.168.1.42',
+        puerto: 'Puerto. Casi siempre es 554',
+        usuario: 'Usuario del DVR',
+        clave: 'Clave del DVR',
+        nombre: 'Nombre de la cámara, por ejemplo Vereda' })
+
+    Component.onCompleted: Qt.callLater(cargar)
+    Component.onDestruction: if (typeof dispositivo !== 'undefined') { dispositivo.segundoPlano(false); dispositivo.pantallaEncendida = false }
+    onClosing: (c) => { if (pagina !== 'inicio') { c.accepted = false; atras() } }
+
+    // ---------- Plugins ----------
+    function cargar() {
+        if (typeof plugins === 'undefined') { listo = true; avisar("Esta versión de Runik no carga plugins: se ven las cámaras, pero no avisa."); return }
+        hayVideo = plugins.descargado(pluginVideo)
+        plugins.instalado.connect(function (nombre, ok, error) {
+            bajando = false
+            if (nombre === pluginVideo) {
+                hayVideo = ok
+                avisar(ok ? 'Listo. Las cámaras en grande usan el plugin de video' : error)
+                return
+            }
+            if (nombre !== pluginVision) return
+            if (listo) { avisar(ok ? 'Descargado. Para usarlo, cerrá Runik y volvé a abrirlo' : error); return }
+            if (ok) usarVision(); else { listo = true; avisar(error) }
+        })
+        if (plugins.descargado(pluginVision)) {
+            if (plugins.cargar(pluginVision)) usarVision()
+            else { listo = true; avisar(plugins.error) }
+        } else {
+            bajando = true
+            avisar('Descargando el plugin que reconoce personas y vehículos. Es la primera vez nada más.')
+            plugins.instalar(pluginVision)
+        }
+    }
+    function usarVision() {
+        const p = ('' + plugins.version(pluginVision)).split('.').map(function (x) { return parseInt(x) || 0 })
+        conVision = p[0] > 1 || p[0] === 1 && p[1] >= 1
+        listo = true
+        mensaje = ''
+        if (!conVision) avisar('Para avisar hace falta una versión más nueva de ' + pluginVision + '. Está en Ajustes')
+        else tDecir.restart()
+    }
+
+    // ---------- Voz ----------
+    function hablar(t) {
+        if (typeof accesibilidad === 'undefined' || t === '') return
+        if (hayTalkback) accesibilidad.anunciar(t)
+        else accesibilidad.decir(t)
+    }
+    function leer(t) { if (conVozSiempre) hablar(t) }
+    function avisar(t) { mensaje = t; leer(t) }
+
+    // ---------- DVR ----------
+    function direccion(n, enGrande) {       // n: desde 0
+        const c = encodeURIComponent
+        return 'rtsp://' + c(cfg.usuario) + ':' + c(cfg.clave) + '@' + cfg.ip + ':' + cfg.puerto
+             + '/h264/ch' + (n + 1) + '/' + (enGrande ? 'main' : 'subs') + '/av_stream'
+    }
+    // De una dirección completa saca la IP, el puerto, el usuario y la clave
+    function tomarDireccion(t) {
+        const m = /^rtsp:\/\/(?:([^:@\/]*):(.*)@)?([A-Za-z0-9.-]+)(?::(\d+))?(?:\/|$)/i.exec(('' + t).trim())
+        if (!m) return false
+        const d = function (x) { try { return decodeURIComponent(x) } catch (e) { return x } }
+        cfg.ip = m[3]
+        cfg.puerto = m[4] ? parseInt(m[4]) : 554
+        if (m[1] !== undefined) { cfg.usuario = d(m[1]); cfg.clave = d(m[2]) }
+        return true
+    }
+    function nombreCam(n) {
+        let o = {}
+        try { o = JSON.parse(cfg.nombres) } catch (e) { }
+        return o[n] || 'Cámara ' + (n + 1)
+    }
+    function seVigila(n) { return cfg.sinVigilar.indexOf(',' + n + ',') < 0 }
+    function alternarVigilada(n) {
+        cfg.sinVigilar = seVigila(n) ? cfg.sinVigilar + n + ',' : cfg.sinVigilar.replace(',' + n + ',', ',')
+    }
+    function guardarCampo(t) {
+        t = ('' + t).trim()
+        if (campo === 'ip') {
+            if (t.indexOf('://') > 0) { if (!tomarDireccion(t)) { avisar('Esa dirección no es de un DVR'); return } }
+            else if (!/^[A-Za-z0-9.-]+$/.test(t)) { avisar('La dirección IP lleva números y puntos'); return }
+            else cfg.ip = t
+        } else if (campo === 'puerto') {
+            const p = parseInt(t)
+            if (!(p > 0 && p < 65536)) { avisar('El puerto es un número'); return }
+            cfg.puerto = p
+        } else if (campo === 'nombre') {
+            let o = {}
+            try { o = JSON.parse(cfg.nombres) } catch (e) { }
+            if (t === '') delete o[actual]; else o[actual] = t
+            cfg.nombres = JSON.stringify(o)
+        } else cfg[campo] = t
+        Qt.inputMethod.hide()
+        ir(campo === 'nombre' ? 'ver' : 'dvr')
+    }
+    function escribir(c) { campo = c; ir('escribir') }
+
+    // ---------- Vigilar ----------
+    function alternarVigilar() {
+        if (!conVision) { avisar(bajando ? 'Todavía se está descargando el plugin' : 'Para avisar falta el plugin ' + pluginVision + '. Está en Ajustes'); return }
+        vigilando = !vigilando
+        ultimaAlerta = ''
+        mensaje = ''
+        leer(vigilando ? 'Vigilando. Avisa si se mueve ' + (cfg.avisar === 'solo personas' ? 'una persona' : cfg.avisar === 'solo vehículos' ? 'un vehículo' : 'una persona o un vehículo')
+                       : 'Vigilancia detenida')
+    }
+    // Las cámaras son de la red: se puede seguir con la pantalla apagada
+    onVigilandoChanged: if (typeof dispositivo !== 'undefined') dispositivo.segundoPlano(vigilando, 'Vigilando las cámaras')
+    readonly property bool mirando: enFrente && hayDvr && (pagina === 'inicio' || pagina === 'ver')
+    onMirandoChanged: if (typeof dispositivo !== 'undefined') dispositivo.pantallaEncendida = mirando
+    function alertar(n, nombre, grupo) {
+        ultimaAlerta = nombreCam(n) + ': ' + nombre + ', ' + Qt.formatTime(new Date(), 'HH:mm')
+        if (cfg.vibrar) vibrar(grupo)
+        if (conVoz) hablar(nombreCam(n) + ': ' + nombre)
+    }
+    // Persona: dos veces. Vehículo: una larga.
+    function vibrar(grupo) {
+        if (typeof dispositivo !== 'undefined') dispositivo.vibrarPatron(grupo === 'persona' ? [0, 500, 250, 500] : [0, 1300])
+    }
+
+    // ---------- Una cámara en grande ----------
+    readonly property bool verGrande: pagina === 'ver' && enFrente && listo
+    onVerGrandeChanged: abrirGrande()
+    onActualChanged: if (verGrande) abrirGrande()
+    function abrirGrande() {
+        tGrande.stop()
+        grande = ''
+        if (!verGrande) { if (mpv) mpv.fuente = ''; return }
+        const url = direccion(actual, true)
+        if (hayVideo && !mpvFallo && !mpv) crearMpv()
+        if (mpv && !mpvFallo) {
+            mpv.fuente = ''
+            mpv.fuente = url
+        } else grande = url
+    }
+    function crearMpv() {
+        mpvFallo = true
+        if (!plugins.cargar(pluginVideo)) { console.log('ipcam: ' + plugins.error); return }
+        let m = null
+        try {
+            m = Qt.createQmlObject('import runik.Video; Reproductor { anchors.fill: parent; silencio: true }', marco, 'video')
+        } catch (e) { console.log('ipcam: ' + e); return }
+        if (m.error !== '') { m.destroy(); return }
+        m.visible = Qt.binding(function () { return app.pagina === 'ver' && !app.mpvFallo })
+        m.poner('cache', 'no')
+        m.listo.connect(function () { mpvAnduvo = true })
+        m.fin.connect(function () { if (verGrande) tGrande.restart() })
+        m.fallo.connect(function () {
+            if (!verGrande) return
+            if (mpvAnduvo) { tGrande.restart(); return }
+            mpvFallo = true                      // nunca anduvo: se sigue con el de Qt
+            mpv.fuente = ''
+            Qt.callLater(abrirGrande)
+        })
+        mpv = m
+        mpvFallo = false
+    }
+    Timer { id: tGrande; interval: 4000; onTriggered: app.abrirGrande() }
+
+    // ---------- Navegación ----------
+    function ir(p) {
+        mensaje = ''
+        if (p === pagina) decirTodo()
+        else pagina = p
+    }
+    onPaginaChanged: {
+        hoja = 0
+        marcada = -1
+        if (pagina === 'escribir') Qt.callLater(entrada.empezar)
+        tDecir.restart()
+    }
+    onAcostadoChanged: menuAcostado = false
+    function atras() { const f = contenido.volver; if (f) f() }
+    function nombreFecha(archivo) {     // alerta_2026-12-19_01-45-10_persona_Cámara-1.jpg
+        const m = /^alerta_\d+-(\d+)-(\d+)_(\d+)-(\d+)-\d+_([^_]+)(?:_(.+))?\.jpg$/.exec(archivo)
+        if (!m) return archivo
+        const s = function (x) { return x.replace(/-/g, ' ') }
+        return s(m[5]) + (m[6] ? ' en ' + s(m[6]) : '') + ', ' + parseInt(m[2]) + '/' + parseInt(m[1]) + ' a las ' + m[3] + ':' + m[4]
+    }
+
+    readonly property var contenido: armar()
+    function armar() {
+        const o = []
+        const mas = function (t, f) { o.push({ t: t, f: f }) }
+        const a = function (p) { return function () { ir(p) } }
+        const siNo = function (x) { return x ? 'sí' : 'no' }
+        if (pagina === 'lista') {
+            for (let i = 0; i < cfg.cantidad; i++) mas(nombreCam(i), function () { actual = i; ir('ver') })
+            return { texto: '¿Cuál querés ver?', opciones: o, volver: a('inicio') }
+        }
+        if (pagina === 'ver') {
+            if (conVision) mas('¿Qué hay?', function () {
+                const c = camaras.itemAt(actual)
+                const t = c && c.vision ? c.vision.describir() : ''
+                mensaje = t
+                hablar(t)
+            })
+            if (cfg.cantidad > 1) mas('La siguiente', function () { actual = (actual + 1) % cfg.cantidad; mensaje = ''; leer(nombreCam(actual)) })
+            mas('Cambiarle el nombre', function () { escribir('nombre') })
+            return { texto: nombreCam(actual), opciones: o, volver: a('inicio') }
+        }
+        if (pagina === 'avisos') {
+            mas('Avisar por: ' + cfg.avisar, function () {
+                const i = avisos.findIndex(function (x) { return x.n === cfg.avisar })
+                cfg.avisar = avisos[(i + 1) % avisos.length].n
+                leer(cfg.avisar)
+            })
+            mas('Vibrar: ' + siNo(cfg.vibrar), function () { cfg.vibrar = !cfg.vibrar; if (cfg.vibrar) vibrar('persona'); leer('Vibrar: ' + siNo(cfg.vibrar)) })
+            mas('Decirlo en voz alta: ' + siNo(conVoz), function () { cfg.voz = conVoz ? 'no' : 'si'; leer('En voz alta: ' + siNo(conVoz)) })
+            mas('Qué cámaras avisan', a('vigiladas'))
+            mas('Fotos de los avisos', a('alertas'))
+            return { texto: 'Avisos', opciones: o, volver: a('inicio') }
+        }
+        if (pagina === 'vigiladas') {
+            for (let i = 0; i < cfg.cantidad; i++) mas(nombreCam(i) + ': ' + siNo(seVigila(i)), function () { alternarVigilada(i); leer(nombreCam(i) + ': ' + siNo(seVigila(i))) })
+            return { texto: '¿Cuáles avisan?', opciones: o, volver: a('avisos') }
+        }
+        if (pagina === 'alertas') {
+            for (let i = 0; i < Math.min(fotos.count, 100); i++) {
+                const n = fotos.get(i, 'fileName')
+                mas(nombreFecha(n), function () { foto = carpetaFotos + '/' + n; ir('foto') })
+            }
+            return { texto: fotos.count > 0 ? 'Avisos, del más nuevo al más viejo' : 'No hay fotos guardadas', opciones: o, volver: a('avisos') }
+        }
+        if (pagina === 'foto') return { texto: nombreFecha(foto.substring(foto.lastIndexOf('/') + 1)), opciones: o, volver: a('alertas') }
+        if (pagina === 'ajustes') {
+            mas('Datos del DVR', a('dvr'))
+            mas('Cantidad de cámaras: ' + cfg.cantidad, function () {
+                cfg.cantidad = cantidades[(cantidades.indexOf(cfg.cantidad) + 1) % cantidades.length]
+                leer('' + cfg.cantidad)
+            })
+            if (listo && !conVision && !bajando && typeof plugins !== 'undefined')
+                mas('Descargar el plugin para avisar', function () { bajando = true; avisar('Descargando...'); plugins.instalar(pluginVision) })
+            if (listo && !hayVideo && !bajando && typeof plugins !== 'undefined')
+                mas('Descargar el plugin de video, para ver mejor en grande', function () { bajando = true; avisar('Descargando. Son varias decenas de megas...'); plugins.instalar(pluginVideo) })
+            mas('Cómo se usa', a('ayuda'))
+            return { texto: 'Ajustes', opciones: o, volver: a('inicio') }
+        }
+        if (pagina === 'dvr') {
+            mas('IP: ' + (cfg.ip || 'falta'), function () { escribir('ip') })
+            mas('Puerto: ' + cfg.puerto, function () { escribir('puerto') })
+            mas('Usuario: ' + (cfg.usuario || 'falta'), function () { escribir('usuario') })
+            mas('Clave: ' + (cfg.clave ? 'guardada' : 'falta'), function () { escribir('clave') })
+            mas('Pegar una dirección completa', function () {
+                const ok = typeof clipboard !== 'undefined' && tomarDireccion(clipboard.getText())
+                avisar(ok ? 'Listo, quedaron los datos' : 'Lo que copiaste no es una dirección de cámara. Empieza con rtsp')
+            })
+            return { texto: 'Datos del DVR', opciones: o, volver: a(hayDvr ? 'ajustes' : 'inicio') }
+        }
+        if (pagina === 'escribir') {
+            mas('Aceptar', function () { guardarCampo(entrada.text) })
+            mas('Borrar lo escrito', function () { entrada.text = ''; entrada.forceActiveFocus(); Qt.inputMethod.show() })
+            return { texto: campos[campo] || '', opciones: o, volver: a(campo === 'nombre' ? 'ver' : 'dvr') }
+        }
+        if (pagina === 'ayuda') {
+            return { texto: 'El celular tiene que estar en la misma red Wi-Fi que el DVR. Acostado se ven solo las cámaras: un toque agranda una y otro toque vuelve. '
+                          + 'Vigilar avisa cuando una persona o un vehículo se mueve. Persona: vibra dos veces. Vehículo: una vibración larga. '
+                          + 'Se puede apagar la pantalla, pero no cerrar Runik. Puede equivocarse o no ver algo, sobre todo de noche o de lejos: no reemplaza a una alarma.',
+                     largo: true, opciones: o, volver: a('ajustes') }
+        }
+        if (!hayDvr) mas('Cargar los datos del DVR', a('dvr'))
+        else {
+            if (acostado && !conVozSiempre) mas('Ver las cámaras', function () { menuAcostado = false })
+            mas('Vigilar: ' + siNo(vigilando), alternarVigilar)
+            mas('Ver una cámara', a('lista'))
+            mas('Avisos', a('avisos'))
+        }
+        mas('Ajustes', a('ajustes'))
+        return { texto: !hayDvr ? 'Cámaras. Faltan los datos del DVR' : ultimaAlerta !== '' ? ultimaAlerta : vigilando ? 'Vigilando' : 'Cámaras',
+                 opciones: o, tVolver: 'Cerrar', volver: function () { Qt.quit() } }
+    }
+    readonly property var filas: {
+        const L = contenido.opciones
+        const fin = [{ t: contenido.tVolver || 'Volver', f: contenido.volver }]
+        if (L.length + 1 <= 7) return L.concat(fin)
+        const total = Math.ceil(L.length / 5)
+        const h = hoja % total
+        return L.slice(h * 5, h * 5 + 5).concat([{ t: 'Ver más. Página ' + (h + 1) + ' de ' + total, f: function () { hoja = (h + 1) % total; marcada = -1; decirTodo() } }], fin)
+    }
+    function textoArriba() { return mensaje !== '' ? mensaje : contenido.texto }
+    function decirTodo() { leer(textoArriba() + '. ' + filas.length + (filas.length === 1 ? ' opción.' : ' opciones.')) }
+    Timer { id: tDecir; interval: 350; onTriggered: app.decirTodo() }
+    function queHay(x, y) {
+        if (cabeza.contains(cabeza.mapFromItem(app.contentItem, x, y))) return 0
+        for (let i = 0; i < rep.count; i++) {
+            const b = rep.itemAt(i)
+            if (b && b.contains(b.mapFromItem(app.contentItem, x, y))) return i + 1
+        }
+        return -1
+    }
+    function elegir(n) {
+        if (n === 0) leer(textoArriba())
+        else if (filas[n - 1]) { mensaje = ''; filas[n - 1].f() }
+    }
+
+    // Exploración con un dedo y doble toque lento: el mismo componente del Main.qml de Runik
+    component ToqueNV: MouseArea{
+        id: tnv
+        property var queHay: function(x, y){ return -1 }
+        signal tocado(int n)
+        signal elegido(int n)
+        property int actual: -1
+        property real x0: 0
+        property real y0: 0
+        property double t0: 0
+        property double tAnterior: 0     // hora en que se soltó el primer toque
+        property real xAnterior: 0
+        property real yAnterior: 0
+        property int nAnterior: -1
+        property bool segundo: false
+        readonly property real lado: Math.min(width, height)
+        function distancia(x1, y1, x2, y2){ return Math.abs(x1-x2)+Math.abs(y1-y2) }
+        function pasar(x, y){
+            let n=queHay(x, y)
+            if(n===actual)return
+            actual=n
+            if(n>=0)tocado(n)
+        }
+        onPressed: (m) => {
+            x0=m.x; y0=m.y; t0=Date.now()
+            segundo=t0-tAnterior<=app.msDobleToque
+                    && (distancia(m.x, m.y, xAnterior, yAnterior)<lado*0.15 || queHay(m.x, m.y)===nAnterior)
+            if(segundo)return
+            actual=-1
+            pasar(m.x, m.y)
+        }
+        onPositionChanged: (m) => {
+            if(segundo){
+                if(distancia(m.x, m.y, x0, y0)<lado*0.08)return
+                segundo=false            // se movió: está explorando
+            }
+            pasar(m.x, m.y)
+        }
+        onReleased: (m) => {
+            let toque=distancia(m.x, m.y, x0, y0)<lado*0.08 && Date.now()-t0<900
+            let fueSegundo=segundo
+            let n=nAnterior
+            segundo=false
+            tAnterior=0
+            actual=-1
+            if(!toque)return
+            if(fueSegundo){
+                if(n>=0)elegido(n)
+                return
+            }
+            tAnterior=Date.now()
+            xAnterior=m.x; yAnterior=m.y
+            nAnterior=queHay(m.x, m.y)
+        }
+        onCanceled: { segundo=false; tAnterior=0; actual=-1 }
+    }
+
+    FolderListModel {
+        id: fotos
+        folder: app.carpetaFotos
+        nameFilters: ["alerta_*.jpg"]
+        showDirs: false
+        sortField: FolderListModel.Name
+        sortReversed: true
+    }
+
+    // ---------- Lo que se ve ----------
+    readonly property bool conImagen: hayDvr && (pagina === 'inicio' || pagina === 'ver') || pagina === 'foto'
+    Text {
+        id: cabeza
+        visible: !app.soloImagen
+        x: app.fs * 0.5
+        y: app.fs * 0.5
+        width: app.width - app.fs
+        height: !visible ? 0 : app.height * (app.contenido.largo ? 0.65 : app.conImagen ? 0.1 : rep.count > 5 ? 0.16 : 0.25)
+        text: app.textoArriba()
+        textFormat: Text.PlainText
+        color: 'white'
+        font.pixelSize: app.fs * 1.5
+        fontSizeMode: Text.Fit
+        minimumPixelSize: 12
+        font.bold: true
+        wrapMode: Text.Wrap
+        horizontalAlignment: Text.AlignHCenter
+        verticalAlignment: Text.AlignVCenter
+        Accessible.role: Accessible.StaticText
+        Accessible.name: text
+    }
+    Item {
+        id: marco
+        visible: app.conImagen
+        x: app.soloImagen ? 0 : app.fs * 0.5
+        y: app.soloImagen ? 0 : cabeza.y + cabeza.height + app.fs * 0.3
+        width: app.width - x * 2
+        height: app.soloImagen ? app.height : !visible ? 0 : app.height * (app.explorar ? 0.25 : app.pagina === 'inicio' ? 0.42 : 0.4)
+        clip: true
+
+        // La mejor cantidad de columnas para imágenes de 16:9
+        readonly property int columnas: {
+            let mejor = 1, ancho = 0
+            for (let c = 1; c <= cfg.cantidad; c++) {
+                const w = Math.min(width / c, height / Math.ceil(cfg.cantidad / c) * 16 / 9)
+                if (w > ancho) { ancho = w; mejor = c }
+            }
+            return mejor
+        }
+        readonly property int renglones: Math.ceil(cfg.cantidad / columnas)
+
+        Repeater {
+            id: camaras
+            model: app.listo ? cfg.cantidad : 0
+            Rectangle {
+                id: cam
+                readonly property bool vigila: app.vigilando && app.seVigila(index)
+                readonly property bool laGrande: app.pagina === 'ver' && app.actual === index
+                readonly property string url: app.hayDvr && (app.enFrente || vigila) ? app.direccion(index, false) : ''
+                property var vision: null
+                property int cuadros: 0           // cuántas imágenes llegaron
+                property int antes: 0
+                property int demora: 0            // revisiones seguidas sin imágenes nuevas
+                property bool seVe: false
+                property bool alerta: false
+                visible: app.pagina === 'inicio'
+                x: (index % marco.columnas) * width
+                y: Math.floor(index / marco.columnas) * height
+                width: marco.width / marco.columnas
+                height: marco.height / marco.renglones
+                color: 'black'
+
+                onUrlChanged: { seVe = false; demora = 0; tConectar.interval = 100 + index * 300; tConectar.restart() }
+                Component.onCompleted: {
+                    // Menos demora entre lo que pasa y lo que se ve
+                    try { mp.playbackOptions.playbackIntent = PlaybackOptions.PlaybackIntent.LowLatencyStreaming } catch (e) { console.log('ipcam: ' + e) }
+                    tConectar.interval = 100 + index * 300
+                    tConectar.restart()
+                    crearVision()
+                }
+                function conectar() {
+                    mp.stop()
+                    mp.source = ''
+                    if (url === '') return
+                    antes = cuadros
+                    demora = 0
+                    mp.source = url
+                    mp.play()
+                }
+                function crearVision() {
+                    if (!app.conVision) return
+                    let v = null
+                    try {
+                        v = Qt.createQmlObject('import runik.Vision; Vision { activo: false; modelo: "rapido"; porSegundo: 2; soloEnMovimiento: true }', cam, 'vision')
+                    } catch (e) { app.avisar('No se pudo iniciar el plugin: ' + e); return }
+                    v.carpetaFotos = app.carpetaFotos
+                    v.etiqueta = Qt.binding(function () { return app.nombreCam(index) })
+                    v.avisarPor = Qt.binding(function () { return app.avisos.find(function (x) { return x.n === cfg.avisar }).l })
+                    v.ahorrar = Qt.binding(function () { return !cam.laGrande })
+                    v.vigilar = Qt.binding(function () { return cam.vigila })
+                    v.activo = Qt.binding(function () { return cam.vigila || cam.laGrande })
+                    v.alarma.connect(function (nombre, objeto) {
+                        cam.alerta = true
+                        tAlerta.restart()
+                        app.alertar(index, nombre, objeto.grupo)
+                    })
+                    v.videoSink = salida.videoSink
+                    vision = v
+                }
+                Timer { id: tConectar; onTriggered: cam.conectar() }
+                Timer { id: tAlerta; interval: 10000; onTriggered: cam.alerta = false }
+                // Si la imagen se corta o se congela, se vuelve a conectar sola
+                Timer {
+                    interval: 5000
+                    repeat: true
+                    running: cam.url !== ''
+                    onTriggered: {
+                        if (cam.cuadros !== cam.antes) { cam.demora = 0; cam.seVe = true }
+                        else if (++cam.demora >= 3) cam.seVe = false
+                        cam.antes = cam.cuadros
+                        if (cam.demora >= 5) cam.conectar()
+                    }
+                }
+                Connections {
+                    target: salida.videoSink
+                    function onVideoFrameChanged() { cam.cuadros++ }
+                }
+                MediaPlayer {
+                    id: mp
+                    videoOutput: salida
+                    onErrorOccurred: { cam.seVe = false; if (cam.url !== '') { tConectar.interval = 8000; tConectar.restart() } }
+                }
+                VideoOutput {
+                    id: salida
+                    anchors.fill: parent
+                    anchors.margins: 2
+                    fillMode: VideoOutput.PreserveAspectFit
+                    Accessible.ignored: true
+                }
+                Repeater {
+                    model: cam.vision !== null && cam.vigila && cam.visible ? cam.vision.objetos : []
+                    Rectangle {
+                        visible: modelData.grupo === 'persona' || modelData.grupo === 'vehículo'
+                        x: salida.x + salida.contentRect.x + modelData.x * salida.contentRect.width
+                        y: salida.y + salida.contentRect.y + modelData.y * salida.contentRect.height
+                        width: modelData.ancho * salida.contentRect.width
+                        height: modelData.alto * salida.contentRect.height
+                        color: 'transparent'
+                        border.color: 'yellow'
+                        border.width: 2
+                    }
+                }
+                Text {
+                    anchors.centerIn: parent
+                    visible: !cam.seVe && cam.cuadros === cam.antes
+                    text: cam.url === '' ? '' : 'Conectando...'
+                    color: 'white'
+                    font.pixelSize: app.fs * 0.7
+                    font.bold: true
+                    Accessible.ignored: true
+                }
+                Rectangle {
+                    width: Math.min(rotulo.implicitWidth + app.fs * 0.4, parent.width)
+                    height: rotulo.implicitHeight
+                    color: cam.alerta ? 'red' : 'black'
+                    Text {
+                        id: rotulo
+                        x: app.fs * 0.2
+                        width: parent.width - app.fs * 0.2
+                        text: app.nombreCam(index)
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        color: 'white'
+                        font.pixelSize: app.fs * 0.6
+                        font.bold: true
+                        Accessible.ignored: true
+                    }
+                }
+                Rectangle {
+                    anchors.fill: parent
+                    color: 'transparent'
+                    border.color: cam.alerta ? 'red' : cam.vigila ? 'yellow' : '#555'
+                    border.width: cam.alerta ? 8 : 2
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    enabled: !app.explorar
+                    onClicked: { app.actual = index; app.ir('ver') }
+                }
+            }
+        }
+        // En grande: el reproductor de Qt. Con runik-video-plugin se agrega otro encima (crearMpv)
+        VideoOutput {
+            id: salidaGrande
+            anchors.fill: parent
+            visible: app.pagina === 'ver' && app.grande !== ''
+            fillMode: VideoOutput.PreserveAspectFit
+            Accessible.ignored: true
+        }
+        MediaPlayer {
+            id: mpGrande
+            videoOutput: salidaGrande
+            source: app.grande
+            onSourceChanged: if (app.grande !== '') play()
+            onErrorOccurred: if (app.verGrande) tGrande.restart()
+        }
+        Image {
+            anchors.fill: parent
+            visible: app.pagina === 'foto'
+            source: visible ? app.foto : ''
+            fillMode: Image.PreserveAspectFit
+            Accessible.ignored: true
+        }
+    }
+    MouseArea {       // acostado y en grande: un toque vuelve a la grilla
+        anchors.fill: parent
+        enabled: app.soloImagen && app.pagina === 'ver'
+        visible: enabled
+        onClicked: app.ir('inicio')
+    }
+    Rectangle {
+        visible: app.soloImagen && app.pagina === 'inicio'
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        width: tMenu.implicitWidth + app.fs
+        height: tMenu.implicitHeight + app.fs * 0.6
+        color: 'black'
+        border.color: 'white'
+        border.width: 3
+        radius: app.fs * 0.3
+        Accessible.role: Accessible.Button
+        Accessible.name: 'Menú'
+        Accessible.onPressAction: app.menuAcostado = true
+        Text {
+            id: tMenu
+            anchors.centerIn: parent
+            text: 'MENÚ'
+            color: 'white'
+            font.pixelSize: app.fs
+            font.bold: true
+            Accessible.ignored: true
+        }
+        MouseArea { anchors.fill: parent; onClicked: app.menuAcostado = true }
+    }
+    TextInput {
+        id: entrada
+        visible: app.pagina === 'escribir'
+        x: app.fs * 0.5
+        y: cabeza.y + cabeza.height + app.fs * 0.3
+        width: app.width - app.fs
+        height: visible ? implicitHeight + app.fs : 0
+        color: 'white'
+        font.pixelSize: app.fs * 1.4
+        font.bold: true
+        clip: true
+        verticalAlignment: TextInput.AlignVCenter
+        inputMethodHints: (app.campo === 'puerto' ? Qt.ImhDigitsOnly : app.campo === 'nombre' ? Qt.ImhNone : Qt.ImhNoAutoUppercase)
+                          | (app.campo === 'nombre' ? Qt.ImhNone : Qt.ImhNoPredictiveText | Qt.ImhSensitiveData)
+        Accessible.role: Accessible.EditableText
+        Accessible.name: app.campos[app.campo] || ''
+        // Por Keys y no por onAccepted: si no, el Enter sigue y elige una opción
+        Keys.onReturnPressed: app.guardarCampo(text)
+        Keys.onEnterPressed: app.guardarCampo(text)
+        onVisibleChanged: if (!visible) { focus = false; Qt.inputMethod.hide() }
+        function empezar() {
+            text = app.campo === 'nombre' ? app.nombreCam(app.actual) : '' + cfg[app.campo]
+            forceActiveFocus()
+            Qt.inputMethod.show()
+        }
+        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 4; color: 'white' }
+    }
+    Column {
+        id: col
+        visible: !app.soloImagen
+        x: app.fs * 0.5
+        y: Math.max(marco.visible ? marco.y + marco.height : 0, entrada.visible ? entrada.y + entrada.height : 0, cabeza.y + cabeza.height) + app.fs * 0.4
+        width: app.width - app.fs
+        height: app.height - y - app.fs * 0.5
+        spacing: app.fs * 0.4
+        Repeater {
+            id: rep
+            model: app.soloImagen ? 0 : app.filas.length
+            Rectangle {
+                id: fila
+                readonly property string nombre: app.filas[index] ? app.filas[index].t : ''
+                readonly property bool esta: app.explorar && app.marcada === index + 1 || zona.pressed
+                width: col.width
+                height: Math.min(app.fs * 6, Math.max(0, (col.height - col.spacing * (rep.count - 1)) / rep.count))
+                color: esta ? 'white' : 'black'
+                border.color: 'white'
+                border.width: 4
+                radius: app.fs * 0.3
+                Accessible.role: Accessible.Button
+                Accessible.name: nombre
+                Accessible.focusable: true
+                Accessible.onPressAction: app.elegir(index + 1)
+                Text {
+                    anchors.fill: parent
+                    anchors.margins: app.fs * 0.3
+                    text: fila.nombre
+                    textFormat: Text.PlainText
+                    color: fila.esta ? 'black' : 'white'
+                    font.pixelSize: app.fs * 1.3
+                    fontSizeMode: Text.Fit
+                    minimumPixelSize: 12
+                    font.bold: true
+                    wrapMode: Text.Wrap
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    Accessible.ignored: true
+                }
+                MouseArea { id: zona; anchors.fill: parent; enabled: !app.explorar; onClicked: app.elegir(index + 1) }
+            }
+        }
+    }
+    ToqueNV {
+        anchors.fill: parent
+        enabled: app.explorar
+        visible: enabled
+        queHay: function (x, y) { return app.queHay(x, y) }
+        onTocado: (n) => {
+            app.marcada = n
+            app.leer(n === 0 ? app.textoArriba() : app.filas[n - 1].t)
+        }
+        onElegido: (n) => app.elegir(n)
+    }
+}
