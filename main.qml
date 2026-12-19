@@ -964,6 +964,35 @@ Window {
         visible: enabled
         onClicked: app.ir('inicio')
     }
+    // El nombre de la cámara, abajo a la izquierda de la imagen. Al tocarlo se cambia
+    Rectangle {
+        visible: app.pagina === 'ver' && marco.visible
+        x: marco.x
+        y: marco.y + marco.height - height
+        width: Math.min(tNombre.implicitWidth + app.fs, marco.width)
+        height: tNombre.implicitHeight + app.fs * 0.6
+        color: aNombre.pressed ? 'white' : 'black'
+        border.color: 'white'
+        border.width: 3
+        radius: app.fs * 0.3
+        Accessible.role: Accessible.Button
+        Accessible.name: app.nombreCam(app.actual) + '. Cambiar el nombre'
+        Accessible.onPressAction: app.escribir('nombre')
+        Text {
+            id: tNombre
+            anchors.verticalCenter: parent.verticalCenter
+            x: app.fs * 0.5
+            width: parent.width - app.fs
+            text: app.nombreCam(app.actual)
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            color: aNombre.pressed ? 'black' : 'white'
+            font.pixelSize: app.fs
+            font.bold: true
+            Accessible.ignored: true
+        }
+        MouseArea { id: aNombre; anchors.fill: parent; enabled: !app.explorar; onClicked: app.escribir('nombre') }
+    }
     Rectangle {
         visible: app.soloImagen && app.pagina === 'inicio'
         anchors.right: parent.right
@@ -1011,6 +1040,7 @@ Window {
         function empezar() {
             text = app.campo === 'nombre' ? app.nombreCam(app.actual) : '' + cfg[app.campo]
             forceActiveFocus()
+            if (app.campo === 'nombre') selectAll()      // al escribir se reemplaza el anterior
             Qt.inputMethod.show()
         }
         Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 4; color: 'white' }
