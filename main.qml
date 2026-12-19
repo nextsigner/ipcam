@@ -63,9 +63,9 @@ Window {
         property string sinVigilar: ','           // cámaras que no avisan: ",2,5,"
         property string avisar: 'personas y vehículos'
         property bool vibrar: true
-        property string voz: ''                   // '': solo en el modo para no videntes
+        property string voz: ''                   // 'no': solo vibra
     }
-    readonly property bool conVoz: cfg.voz === '' ? conVozSiempre : cfg.voz === 'si'
+    readonly property bool conVoz: cfg.voz !== 'no'
     // Dónde está cada cámara en el DVR. c: cámara, desde 1. g: en grande
     readonly property var marcas: [
         { n: 'Dahua', es: /\/cam\/realmonitor/i, f: function (c, g) { return '/cam/realmonitor?channel=' + c + '&subtype=' + (g ? 0 : 1) } },
@@ -324,11 +324,57 @@ Window {
     onVigilandoChanged: if (typeof dispositivo !== 'undefined') dispositivo.segundoPlano(vigilando, 'Vigilando las cámaras')
     readonly property bool mirando: enFrente && hayDvr && (pagina === 'inicio' || pagina === 'ver')
     onMirandoChanged: if (typeof dispositivo !== 'undefined') dispositivo.pantallaEncendida = mirando
-    function alertar(n, nombre, grupo) {
-        ultimaAlerta = nombreCam(n) + ': ' + nombre + ', ' + Qt.formatTime(new Date(), 'HH:mm')
-        if (cfg.vibrar) vibrar(grupo)
-        if (conVoz) hablar(nombreCam(n) + ': ' + nombre)
+    function alertar(n, objeto, todos, antes) {
+        const t = describir(objeto, todos, antes)
+        ultimaAlerta = Qt.formatTime(new Date(), 'HH:mm') + ' ' + nombreCam(n) + ': ' + t
+        if (cfg.vibrar) vibrar(objeto.grupo)
+        if (conVoz) encolar(nombreCam(n) + ': ' + t)
     }
+    // Lo que dice al avisar: qué es, qué lleva, dónde está y para dónde va. antes: cuando se lo empezó a ver
+    function describir(o, todos, antes) {
+        const una = { 'mochila': 1, 'cartera': 1, 'valija': 1, 'bicicleta': 1, 'moto': 1, 'persona': 1 }
+        const con = function (x) { return (una[x] ? 'una ' : 'un ') + x }
+        let t = con(o.nombre)
+        if (o.grupo === 'persona') {
+            const lleva = ['mochila', 'cartera', 'valija', 'paraguas', 'bicicleta', 'moto', 'perro'].filter(function (x) {
+                return todos.some(function (c) { return c.nombre === x && junto(o, c) })
+            })
+            if (lleva.length > 0) t += ' con ' + lleva.map(con).join(' y ')
+        }
+        const iguales = todos.filter(function (c) { return c.nombre === o.nombre }).length
+        const cx = o.x + o.ancho / 2
+        t += ', ' + o.cercania + ', ' + (cx < 0.36 ? 'a la izquierda' : cx > 0.64 ? 'a la derecha' : 'en el medio')
+        if (antes) {
+            const dx = (cx - antes.x - antes.ancho / 2) / Math.max(o.ancho, antes.ancho, 0.01)
+            const crece = o.alto / Math.max(antes.alto, 0.01)
+            if (crece > 1.2) t += '. Se acerca'
+            else if (crece < 0.83) t += '. Se aleja'
+            else if (Math.abs(dx) > 0.2) t += '. Va hacia la ' + (dx > 0 ? 'derecha' : 'izquierda')
+        }
+        if (iguales > 1) t += '. En total se ven ' + iguales
+        return t
+    }
+    // c está pegado a la persona o: se superponen y no queda mucho más lejos de los pies
+    function junto(o, c) {
+        const w = Math.min(o.x + o.ancho, c.x + c.ancho) - Math.max(o.x, c.x)
+        const h = Math.min(o.y + o.alto, c.y + c.alto) - Math.max(o.y, c.y)
+        return w > 0 && h > 0 && (w * h > 0.3 * c.ancho * c.alto || w * h > 0.3 * o.ancho * o.alto)
+    }
+    // Un aviso no corta al anterior. Si se juntan muchos, quedan los últimos
+    property var cola: []
+    function encolar(t) {
+        cola.push(t)
+        if (cola.length > 3) cola.shift()
+        if (!tCola.running) seguirCola()
+    }
+    function seguirCola() {
+        if (cola.length === 0) return
+        const t = cola.shift()
+        hablar(t)
+        tCola.interval = 1200 + t.length * 75
+        tCola.restart()
+    }
+    Timer { id: tCola; onTriggered: app.seguirCola() }
     // Persona: dos veces. Vehículo: una larga.
     function vibrar(grupo) {
         if (typeof dispositivo !== 'undefined') dispositivo.vibrarPatron(grupo === 'persona' ? [0, 500, 250, 500] : [0, 1300])
@@ -422,7 +468,11 @@ Window {
                 leer(cfg.avisar)
             })
             mas('Vibrar: ' + siNo(cfg.vibrar), function () { cfg.vibrar = !cfg.vibrar; if (cfg.vibrar) vibrar('persona'); leer('Vibrar: ' + siNo(cfg.vibrar)) })
-            mas('Decirlo en voz alta: ' + siNo(conVoz), function () { cfg.voz = conVoz ? 'no' : 'si'; leer('En voz alta: ' + siNo(conVoz)) })
+            mas('Describir en voz alta: ' + siNo(conVoz), function () {
+                cfg.voz = conVoz ? 'no' : 'si'
+                if (conVoz) hablar('Así avisa. ' + nombreCam(0) + ': una persona con una mochila, cerca, a la izquierda. Se acerca')
+                else leer('En voz alta: no')
+            })
             mas('Qué cámaras avisan', a('vigiladas'))
             mas('Fotos de los avisos', a('alertas'))
             return { texto: 'Avisos', opciones: o, volver: a('inicio') }
@@ -481,7 +531,7 @@ Window {
         }
         if (pagina === 'ayuda') {
             return { texto: 'El celular tiene que estar en la misma red Wi-Fi que el DVR. Acostado se ven solo las cámaras: un toque agranda una y otro toque vuelve. '
-                          + 'Vigilar avisa cuando una persona o un vehículo se mueve. Persona: vibra dos veces. Vehículo: una vibración larga. '
+                          + 'Vigilar avisa cuando una persona o un vehículo se mueve. Persona: vibra dos veces. Vehículo: una vibración larga. También dice qué cámara es, qué ve, dónde está y para dónde va. '
                           + 'Se puede apagar la pantalla, pero no cerrar Runik. Puede equivocarse o no ver algo, sobre todo de noche o de lejos: no reemplaza a una alarma.',
                      largo: true, opciones: o, volver: a('ajustes') }
         }
@@ -595,7 +645,7 @@ Window {
         x: app.fs * 0.5
         y: app.fs * 0.5
         width: app.width - app.fs
-        height: !visible ? 0 : app.height * (app.contenido.largo ? 0.65 : app.conImagen ? 0.1 : app.acceso === 'mal' && app.pagina === 'inicio' ? 0.35 : rep.count > 5 ? 0.16 : 0.25)
+        height: !visible ? 0 : app.height * (app.contenido.largo ? 0.65 : app.conImagen ? (app.pagina === 'inicio' && app.ultimaAlerta !== '' ? 0.17 : 0.1) : app.acceso === 'mal' && app.pagina === 'inicio' ? 0.35 : rep.count > 5 ? 0.16 : 0.25)
         text: app.textoArriba()
         textFormat: Text.PlainText
         color: 'white'
@@ -644,6 +694,7 @@ Window {
                 property bool seVe: false
                 property bool fallo: false        // el DVR no contestó o no dejó entrar
                 property bool alerta: false
+                property var primeros: ({})
                 visible: app.pagina === 'inicio'
                 x: (index % marco.columnas) * width
                 y: Math.floor(index / marco.columnas) * height
@@ -680,10 +731,15 @@ Window {
                     v.ahorrar = Qt.binding(function () { return !cam.laGrande })
                     v.vigilar = Qt.binding(function () { return cam.vigila })
                     v.activo = Qt.binding(function () { return cam.vigila || cam.laGrande })
+                    v.objetosChanged.connect(function () {      // dónde estaba cada uno al aparecer
+                        const L = v.objetos
+                        if (Object.keys(cam.primeros).length > 300) cam.primeros = {}
+                        for (let i = 0; i < L.length; i++) if (!cam.primeros[L[i].id]) cam.primeros[L[i].id] = L[i]
+                    })
                     v.alarma.connect(function (nombre, objeto) {
                         cam.alerta = true
                         tAlerta.restart()
-                        app.alertar(index, nombre, objeto.grupo)
+                        app.alertar(index, objeto, v.objetos, cam.primeros[objeto.id])
                     })
                     v.videoSink = salida.videoSink
                     vision = v

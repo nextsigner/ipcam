@@ -24,8 +24,8 @@ Los datos quedan guardados solo en el celular. **No escribir la clave en el cód
 
 - **Celular vertical**: las cámaras y el menú. **Acostado**: solo las cámaras. Al tocar una se ve en grande.
 - **Vigilar**: avisa cuando algo se mueve. **Dos vibraciones: una persona. Una larga: un vehículo.** La cámara queda en rojo
-  diez segundos. Un auto estacionado no avisa; si arranca, sí.
-- **Avisos**: elegir si avisa por personas, por vehículos o por los dos, qué cámaras avisan, y si además lo dice en voz alta.
+  diez segundos. También lo describe en voz alta: *"Vereda: una persona con una mochila, cerca, a la izquierda. Se acerca"*. Un auto estacionado no avisa; si arranca, sí.
+- **Avisos**: elegir si avisa por personas, por vehículos o por los dos, qué cámaras avisan, y si vibra, si habla o las dos cosas.
   Las fotos quedan en `Documents/CamarasDVR`.
 - Se puede bloquear el celular mientras vigila, pero no cerrar Runik. Gasta batería: conviene dejarlo enchufado.
 
@@ -48,6 +48,7 @@ la correcta. Se desbloquea esperando o reiniciando el DVR.
 - Puede equivocarse o no ver algo, sobre todo de noche, de lejos o si pasa muy rápido. **No reemplaza a una alarma.**
 - Después de avisar por una persona en una cámara, espera 20 segundos para volver a avisar por otra en la misma. Igual con
   cada tipo de vehículo.
+- No dice quién es la persona ni cómo está vestida. "Cerca" y "lejos" son aproximados.
 - Funciona dentro de la red de la casa, no desde afuera.
 - En la grilla usa la imagen chica de cada cámara (extra o substream), que tiene que estar activada en el DVR.
 
