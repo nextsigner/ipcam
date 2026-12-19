@@ -25,6 +25,7 @@ Los datos quedan guardados solo en el celular. **No escribir la clave en el cód
 - **Celular vertical**: las cámaras y el menú. **Acostado**: solo las cámaras. Al tocar una se ve en grande.
 - **Vigilar**: avisa cuando alguien queda a la vista alrededor de un segundo. Arriba se ve cuántas imágenes lleva revisadas. **Dos vibraciones: una persona. Una larga: un vehículo.** La cámara queda en rojo
   diez segundos. También lo describe en voz alta: *"Vereda: una persona con una mochila, cerca, a la izquierda. Se acerca"*. Un auto que ya estaba estacionado no avisa.
+- Al ver una cámara en grande avisa solo esa. Al volver, o al bloquear el celular, avisan todas.
 - **Avisos**: elegir si avisa por personas, por vehículos o por los dos, qué cámaras avisan, y si vibra, si habla o las dos cosas.
   Las fotos quedan en `Documents/CamarasDVR`.
 - **Ajustes > Certeza mínima**: de 20 a 90 %, empieza en 35 %. Si no avisa, bajarla. Si avisa por cosas que no son, subirla. Mientras

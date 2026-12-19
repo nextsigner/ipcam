@@ -68,6 +68,13 @@ Window {
         property int certeza: 35                  // por ciento. Lo que el detector ve con menos, no cuenta
         property string voz: ''                   // 'no': solo vibra
     }
+    // Mirando una cámara en grande, avisa solo esa. Con el celular bloqueado o en otra app, vuelven a avisar todas
+    readonly property int soloEsta: enFrente && (pagina === 'ver' || pagina === 'escribir' && campo === 'nombre') ? actual : -1
+    onSoloEstaChanged: if (soloEsta >= 0) {       // lo de las otras que faltaba decir ya no interesa
+        cola = []
+        tCola.stop()
+        if (vigilando && typeof accesibilidad !== 'undefined') accesibilidad.callar()
+    }
     readonly property bool conVoz: cfg.voz !== 'no'
     // Dónde está cada cámara en el DVR. c: cámara, desde 1. g: en grande
     readonly property var marcas: [
@@ -504,7 +511,7 @@ Window {
             })
             if (cfg.cantidad > 1) mas('La siguiente', function () { actual = (actual + 1) % cfg.cantidad; mensaje = ''; leer(nombreCam(actual)) })
             mas('Cambiarle el nombre', function () { escribir('nombre') })
-            return { texto: nombreCam(actual), opciones: o, volver: a('inicio') }
+            return { texto: nombreCam(actual) + (vigilando ? (seVigila(actual) ? '. Avisa solo esta' : '. Esta no avisa') : ''), opciones: o, volver: a('inicio') }
         }
         if (pagina === 'avisos') {
             mas('Avisar por: ' + cfg.avisar, function () {
@@ -737,7 +744,7 @@ Window {
             model: app.listo ? cfg.cantidad : 0
             Rectangle {
                 id: cam
-                readonly property bool vigila: app.vigilando && app.seVigila(index)
+                readonly property bool vigila: app.vigilando && app.seVigila(index) && (app.soloEsta < 0 || app.soloEsta === index)
                 readonly property bool laGrande: app.pagina === 'ver' && app.actual === index
                 readonly property string url: app.acceso === 'ok' && (app.enFrente || vigila) ? app.direccion(index, false) : ''
                 property var vision: null
