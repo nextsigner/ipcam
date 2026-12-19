@@ -28,6 +28,10 @@ Window {
     readonly property bool enFrente: Qt.application.state === Qt.ApplicationActive
     readonly property bool hayDvr: cfg.ip !== ''
     readonly property bool conArchivo: pagina === 'foto' || pagina === 'video'      // mirando algo guardado
+    // Fotos y videos: la lista a la izquierda y lo elegido a la derecha. Con voz sigue el menú de siempre, que se explora con el dedo
+    readonly property bool conLista: !conVozSiempre && (pagina === 'alertas' || pagina === 'videos')
+    readonly property bool conGuardado: conArchivo || conLista
+    readonly property bool enVideo: pagina === 'video' || pagina === 'videos' && !conVozSiempre
     readonly property bool soloImagen: acostado && !conVozSiempre && (conArchivo || hayDvr && acceso !== 'mal' && (enCamara || pagina === 'inicio' && !menuAcostado))
 
     property bool listo: false                    // ya se sabe qué plugins hay: se pueden abrir las cámaras
@@ -124,10 +128,16 @@ Window {
     Component.onDestruction: if (typeof dispositivo !== 'undefined') { dispositivo.segundoPlano(false); dispositivo.pantallaEncendida = false }
     // El Escape del teclado hace lo mismo que el botón atrás de Android
     Shortcut { sequence: 'Escape'; onActivated: app.close() }
-    Shortcut { sequence: 'Right'; enabled: app.pagina === 'ver' || app.conArchivo; onActivated: app.pasar(1) }
-    Shortcut { sequence: 'Left'; enabled: app.pagina === 'ver' || app.conArchivo; onActivated: app.pasar(-1) }
+    Shortcut { sequence: 'Right'; enabled: app.pagina === 'ver' || app.conGuardado; onActivated: app.pasar(1) }
+    Shortcut { sequence: 'Left'; enabled: app.pagina === 'ver' || app.conGuardado; onActivated: app.pasar(-1) }
     // Suprimir pregunta si se borra la foto o el video. Ahí, Enter es sí y Escape es no
-    Shortcut { sequence: 'Delete'; enabled: app.conArchivo; autoRepeat: false; onActivated: app.preguntarBorrar(true) }
+    // En la lista de fotos o videos. Enter lo agranda
+    Shortcut { sequence: 'Down'; enabled: app.conGuardado; onActivated: app.pasar(1) }
+    Shortcut { sequence: 'Up'; enabled: app.conGuardado; onActivated: app.pasar(-1) }
+    Shortcut { sequence: 'PgDown'; enabled: app.conLista; onActivated: app.pasar(10) }
+    Shortcut { sequence: 'PgUp'; enabled: app.conLista; onActivated: app.pasar(-10) }
+    Shortcut { sequences: ['Return', 'Enter']; enabled: app.conLista; autoRepeat: false; onActivated: app.agrandar() }
+    Shortcut { sequence: 'Delete'; enabled: app.conGuardado; autoRepeat: false; onActivated: app.preguntarBorrar(true) }
     Shortcut { sequences: ['Return', 'Enter']; enabled: app.pagina === 'borrar'; autoRepeat: false; onActivated: app.borrarGuardado() }
     Shortcut { sequence: 'Space'; enabled: app.pagina === 'ver'; autoRepeat: false; onActivated: app.alternarGrabar() }
     // Qt.quit() también pregunta acá: si se le dice que no, no sale
@@ -608,7 +618,7 @@ Window {
     property string video: ''                     // el que se está mirando: su archivo en el celular, o '' si está solo en la PC
     property string nombreArchivo: ''             // y su nombre, esté donde esté
     property int bajandoVideo: -1                 // de 0 a 100 mientras llega de la PC
-    function verVideo() { grande = ''; Qt.callLater(function () { if (pagina === 'video') grande = video }) }
+    function verVideo() { grande = ''; Qt.callLater(function () { if (enVideo) grande = video }) }
 
     // ---------- La PC ----------
     // wsrun, en la PC, guarda los videos. Cada minuto se mira si está prendido: si está, se le mandan los del celular y
@@ -670,7 +680,7 @@ Window {
     function rutaVideo(n) { return carpetaFotos + '/' + n }
     function enUso(n) {
         for (let i = 0; i < camaras.count; i++) { const c = camaras.itemAt(i); if (c && c.ocupado && c.archivoGrabando === n) return true }
-        return pagina === 'video' && n === nombreArchivo || pagina === 'borrar' && n === nombreArchivo
+        return enVideo && n === nombreArchivo || pagina === 'borrar' && n === nombreArchivo
     }
     function borrarLocal(url) { return typeof unik !== 'undefined' && unik.deleteFile(decodeURIComponent(('' + url).replace(/^file:\/\//, ''))) }
     function mandarSiguiente() {
@@ -724,8 +734,11 @@ Window {
         if (!prepararRed() || claveWsrun === '') return
         bajandoVideo = 0
         pc.pedir('GET', '/cam/video/' + n, { bajar: ya, avance: function (p) { if (nombreArchivo === n) bajandoVideo = Math.round(p * 100) } }, function (ok, d, error) {
+            if (nombreArchivo !== n) {            // ya se pasó a otro: no hace falta
+                if (ok && cfg.temporal !== ya) borrarLocal(ya)
+                return
+            }
             if (ok) { if (cfg.temporal !== ya) borrarTemporal(); cfg.temporal = ya }
-            if (nombreArchivo !== n) return
             bajandoVideo = -1
             if (ok) { video = ya; verVideo() }
             else errorPc = error
@@ -746,35 +759,68 @@ Window {
     }
 
     // ---------- Fotos y videos guardados ----------
-    function pasar(paso) { if (conArchivo) cambiarArchivo(paso); else cambiarCamara(paso) }
-    readonly property string guardado: pagina === 'video' || pagina === 'borrar' && borrar === 'video' ? video : foto
+    function pasar(paso) { if (conGuardado) cambiarArchivo(paso); else cambiarCamara(paso) }
+    readonly property string guardado: enVideo || pagina === 'borrar' && borrar === 'video' ? video : foto
     property string borrar: 'video'               // qué se va a borrar: 'foto' o 'video'
     function nombreGuardado() {
-        if (pagina === 'video' || pagina === 'borrar' && borrar === 'video') return nombreVideo(nombreArchivo)
+        if (enVideo || pagina === 'borrar' && borrar === 'video') return nombreVideo(nombreArchivo)
         return nombreFecha(foto.substring(foto.lastIndexOf('/') + 1))
     }
-    // Van del más nuevo al más viejo, como en las listas
+    // Van del más nuevo al más viejo
+    readonly property var todasLasFotos: { const L = []; for (let i = 0; i < fotos.count; i++) L.push(fotos.get(i, 'fileName')); return L }
+    readonly property var guardados: enVideo ? todosLosVideos : todasLasFotos
+    readonly property string elegido: enVideo ? nombreArchivo : foto.substring(foto.lastIndexOf('/') + 1)
     function cambiarArchivo(paso) {
-        const esVideo = pagina === 'video'
-        const L = esVideo ? todosLosVideos : []
-        if (!esVideo) for (let i = 0; i < fotos.count; i++) L.push(fotos.get(i, 'fileName'))
-        const k = L.indexOf(esVideo ? nombreArchivo : foto.substring(foto.lastIndexOf('/') + 1))
-        const otro = k < 0 ? 0 : k + paso
+        const L = guardados, k = L.indexOf(elegido)
+        // De a diez, en la lista, frena en la punta
+        const otro = k < 0 ? 0 : Math.abs(paso) > 1 ? Math.max(0, Math.min(L.length - 1, k + paso)) : k + paso
         if (otro < 0 || otro >= L.length) {
             hablar(L.length === 0 ? 'No hay más' : (paso > 0 ? 'Es el más viejo' : 'Es el más nuevo'))
             return
         }
         mensaje = ''
-        if (esVideo) abrirVideo(L[otro]); else foto = carpetaFotos + '/' + L[otro]
-        hablar(nombreGuardado())
+        mostrarGuardado(L[otro])
     }
+    function mostrarGuardado(n) {
+        if (!enVideo) foto = carpetaFotos + '/' + n
+        else if (conLista) {          // recién carga al quedarse quieto: recorriendo rápido no los abre a todos
+            nombreArchivo = n
+            grande = ''
+            video = ''
+            bajandoVideo = enCelular(n) ? -1 : 0
+        } else abrirVideo(n)
+        if (conLista) tElegido.restart(); else hablar(nombreGuardado())
+    }
+    Timer {
+        id: tElegido
+        interval: 400
+        onTriggered: {
+            if (!app.conLista || app.elegido === '') return
+            if (app.enVideo) app.abrirVideo(app.nombreArchivo)
+            app.hablar(app.nombreGuardado())
+        }
+    }
+    // Al entrar queda elegido el que se estaba viendo, o el más nuevo
+    function entrarLista() {
+        if (!conLista) return
+        if (guardados.indexOf(elegido) < 0) {
+            if (enVideo) { nombreArchivo = guardados[0] || ''; video = '' }
+            else foto = guardados.length > 0 ? carpetaFotos + '/' + guardados[0] : ''
+        }
+        tElegido.restart()
+    }
+    function agrandar() { if (elegido !== '') ir(enVideo ? 'video' : 'foto') }
     function compartir() {
-        if (pagina === 'video' && video === '') { mensaje = 'Para compartirlo hay que traerlo de la PC, y no se pudo'; hablar(mensaje); return }
-        const si = typeof AndroidShare !== 'undefined' && AndroidShare.compartirArchivo(guardado, pagina === 'video' ? 'video/mp4' : 'image/jpeg', nombreGuardado())
+        if (elegido === '') return
+        if (enVideo && video === '') { mensaje = 'Para compartirlo hay que traerlo de la PC, y no se pudo'; hablar(mensaje); return }
+        const si = typeof AndroidShare !== 'undefined' && AndroidShare.compartirArchivo(guardado, enVideo ? 'video/mp4' : 'image/jpeg', nombreGuardado())
         if (!si) { mensaje = 'No se pudo compartir'; hablar(mensaje) }
     }
+    property string volverDeBorrar: 'video'
     function preguntarBorrar(conTeclado) {
-        borrar = pagina
+        if (elegido === '') return
+        volverDeBorrar = pagina
+        borrar = enVideo ? 'video' : 'foto'
         ir('borrar')
         if (conTeclado) hablar('¿Borrar ' + (borrar === 'foto' ? 'esta foto' : 'este video') + '? Enter, sí. Escape, no')
     }
@@ -782,11 +828,10 @@ Window {
     function seguirCon(n) {
         if (n === '') { ir(borrar === 'video' ? 'videos' : 'alertas'); return }
         if (borrar === 'video') nombreArchivo = n; else foto = carpetaFotos + '/' + n
-        ir(borrar)
+        ir(volverDeBorrar)
     }
     function alLado() {
-        const L = borrar === 'video' ? todosLosVideos : []
-        if (borrar !== 'video') for (let i = 0; i < fotos.count; i++) L.push(fotos.get(i, 'fileName'))
+        const L = borrar === 'video' ? todosLosVideos : todasLasFotos
         const k = L.indexOf(borrar === 'video' ? nombreArchivo : foto.substring(foto.lastIndexOf('/') + 1))
         return L[k + 1] || (k > 0 ? L[k - 1] : '')
     }
@@ -820,8 +865,9 @@ Window {
         marcada = -1
         if (pagina === 'escribir') Qt.callLater(entrada.empezar)
         if (pagina === 'video') abrirVideo(nombreArchivo)
-        else if (!enCamara) grande = ''
+        else if (pagina !== 'ver' && pagina !== 'areas') grande = ''
         if (pagina === 'videos') revisarPc()
+        if (pagina === 'videos' || pagina === 'alertas') Qt.callLater(entrarLista)
         if (pagina !== 'areas') areaElegida = -1
         tDecir.restart()
     }
@@ -927,7 +973,7 @@ Window {
         }
         if (pagina === 'borrar') {
             mas('Sí, borrar', borrarGuardado)
-            return { texto: '¿Borrar ' + (borrar === 'foto' ? 'esta foto' : enCelular(nombreArchivo) ? 'este video' : 'este video de la PC') + '? ' + nombreGuardado(), opciones: o, tVolver: 'No, dejar', volver: a(borrar) }
+            return { texto: '¿Borrar ' + (borrar === 'foto' ? 'esta foto' : enCelular(nombreArchivo) ? 'este video' : 'este video de la PC') + '? ' + nombreGuardado(), opciones: o, tVolver: 'No, dejar', volver: a(volverDeBorrar) }
         }
         if (pagina === 'ajustes') {
             mas('Datos del DVR', a('dvr'))
@@ -1112,10 +1158,10 @@ Window {
     }
 
     // ---------- Lo que se ve ----------
-    readonly property bool conImagen: hayDvr && acceso !== 'mal' && (pagina === 'inicio' || enCamara) || conArchivo
+    readonly property bool conImagen: hayDvr && acceso !== 'mal' && (pagina === 'inicio' || enCamara) || conGuardado
     Text {
         id: cabeza
-        visible: !app.soloImagen
+        visible: !app.soloImagen && !app.conLista
         x: app.fs * 0.5
         y: app.fs * 0.5
         width: app.width - app.fs
@@ -1136,10 +1182,11 @@ Window {
     Item {
         id: marco
         visible: app.conImagen
-        x: app.soloImagen ? 0 : app.fs * 0.5
-        y: app.soloImagen ? 0 : cabeza.y + cabeza.height + app.fs * 0.3
-        width: app.width - x * 2
-        height: app.soloImagen ? app.height : !visible ? 0 : app.height * (app.explorar ? 0.25 : app.pagina === 'inicio' ? 0.42 : 0.4)
+        x: app.conLista ? app.width / 2 : app.soloImagen ? 0 : app.fs * 0.5
+        y: app.soloImagen || app.conLista ? 0 : cabeza.y + cabeza.height + app.fs * 0.3
+        width: app.conLista ? app.width / 2 : app.width - x * 2
+        height: app.conLista ? Math.min(width * 9 / 16, app.height * 0.75) : app.soloImagen ? app.height
+              : !visible ? 0 : app.height * (app.explorar ? 0.25 : app.pagina === 'inicio' ? 0.42 : 0.4)
         clip: true
 
         // La mejor cantidad de columnas para imágenes de 16:9
@@ -1438,7 +1485,7 @@ Window {
                         y: caja.y
                         width: caja.width
                         height: caja.height
-                        visible: (app.enCamara || app.pagina === 'video') && app.grande !== ''
+                        visible: (app.enCamara || app.enVideo) && app.grande !== ''
                         fillMode: cfg.ancha ? VideoOutput.Stretch : VideoOutput.PreserveAspectFit
                         Accessible.ignored: true
                     }
@@ -1458,7 +1505,7 @@ Window {
             y: caja.y
             width: caja.width
             height: caja.height
-            visible: app.pagina === 'foto'
+            visible: app.pagina === 'foto' || app.pagina === 'alertas' && app.conLista
             source: visible ? app.foto : ''
             fillMode: cfg.ancha ? Image.Stretch : Image.PreserveAspectFit
             Accessible.ignored: true
@@ -1503,6 +1550,60 @@ Window {
             }
         }
     }
+    // La mitad izquierda: la lista. Tocar elige, y tocar el elegido lo agranda
+    ListView {
+        id: listaGuardados
+        visible: app.conLista
+        width: app.width / 2
+        height: app.height
+        clip: true
+        model: app.conLista ? app.guardados : []
+        boundsBehavior: Flickable.StopAtBounds
+        highlightMoveDuration: 0
+        readonly property int cual: app.conLista ? app.guardados.indexOf(app.elegido) : -1
+        function ubicar() { currentIndex = cual; if (cual >= 0) positionViewAtIndex(cual, ListView.Contain) }
+        onCualChanged: ubicar()
+        onCountChanged: Qt.callLater(ubicar)
+        onModelChanged: Qt.callLater(ubicar)
+        delegate: Rectangle {
+            readonly property bool este: index === listaGuardados.cual
+            width: listaGuardados.width
+            height: tGuardado1.implicitHeight + app.fs * 0.5
+            color: este ? 'white' : 'black'
+            Accessible.role: Accessible.ListItem
+            Accessible.name: tGuardado1.text
+            Accessible.onPressAction: app.mostrarGuardado(modelData)
+            Text {
+                id: tGuardado1
+                x: app.fs * 0.3
+                width: parent.width - app.fs * 0.6
+                anchors.verticalCenter: parent.verticalCenter
+                text: app.enVideo ? app.nombreVideo(modelData) + '. ' + app.dondeEsta(modelData) : app.nombreFecha(modelData)
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: parent.este ? 'black' : 'white'
+                font.pixelSize: app.fs * 0.65          // la mitad que en el menú
+                font.bold: true
+                Accessible.ignored: true
+            }
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: '#777' }
+            MouseArea { anchors.fill: parent; onClicked: if (parent.este) app.agrandar(); else app.mostrarGuardado(modelData) }
+        }
+    }
+    Text {            // abajo del visor
+        visible: app.conLista
+        x: app.width / 2 + app.fs * 0.4
+        y: marco.y + marco.height + app.fs * 0.4
+        width: app.width / 2 - app.fs * 0.8
+        height: app.height - y
+        text: app.mensaje !== '' ? app.mensaje : app.elegido === '' ? app.contenido.texto : (app.enVideo ? app.textoVideo() : app.nombreGuardado()) + '\n\n' + app.contenido.texto
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        elide: Text.ElideRight
+        color: 'white'
+        font.pixelSize: app.fs * 0.65
+        font.bold: true
+    }
     // En grande: deslizar para los costados cambia de cámara, de foto o de video, con el dedo o con el mouse
     MouseArea {
         property real desde: 0
@@ -1510,12 +1611,13 @@ Window {
         y: marco.y
         width: marco.width
         height: marco.height
-        visible: (app.pagina === 'ver' || app.conArchivo) && marco.visible
+        visible: (app.pagina === 'ver' || app.conGuardado) && marco.visible
         enabled: visible && !app.explorar
         preventStealing: true
         onPressed: (m) => { desde = m.x }
         onReleased: (m) => {
             if (Math.abs(m.x - desde) > width * 0.12) app.pasar(m.x < desde ? 1 : -1)
+            else if (app.conLista) app.agrandar()
             else if (app.pagina === 'video') app.verVideo()      // un toque: de nuevo
         }
     }
@@ -1617,8 +1719,8 @@ Window {
     BotonVista {      // arriba a la izquierda: volver
         x: marco.x
         y: marco.y
-        visible: (app.enCamara || app.conArchivo) && marco.visible
-        leyenda: app.pagina === 'areas' ? 'Listo, volver a la cámara' : app.conArchivo ? 'Volver a la lista' : 'Volver a todas las cámaras'
+        visible: (app.enCamara || app.conGuardado) && marco.visible
+        leyenda: app.pagina === 'areas' ? 'Listo, volver a la cámara' : app.conLista ? 'Volver al menú' : app.conArchivo ? 'Volver a la lista' : 'Volver a todas las cámaras'
         onActivado: app.atras()
         Rectangle { color: 'white'; width: app.fb * 1.2; height: app.fb * 0.22; anchors.centerIn: parent }
         Rectangle { color: 'white'; width: app.fb * 0.75; height: app.fb * 0.22; x: app.fb * 0.45; y: app.fb * 0.65; rotation: -45 }
@@ -1626,7 +1728,7 @@ Window {
     }
     BotonVista {      // en una foto o un video, arriba a la derecha: compartir
         id: bCompartir
-        visible: app.conArchivo && marco.visible
+        visible: app.conGuardado && marco.visible
         x: marco.x + marco.width - width
         y: marco.y
         leyenda: 'Compartir'
@@ -1827,7 +1929,7 @@ Window {
         spacing: app.fs * 0.4
         Repeater {
             id: rep
-            model: app.soloImagen ? 0 : app.filas.length
+            model: app.soloImagen || app.conLista ? 0 : app.filas.length
             Rectangle {
                 id: fila
                 readonly property string nombre: app.filas[index] ? app.filas[index].t : ''

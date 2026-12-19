@@ -67,6 +67,9 @@ se mandan.
 
 ### Fotos y videos guardados
 
+A la izquierda está la lista y a la derecha se ve el elegido, mitad y mitad. Se recorre con las flechas de arriba y abajo, o de a diez con Re Pág y
+Av Pág. Enter, o un toque en la imagen, lo agranda, y Escape vuelve a la lista. Con el modo para no videntes o TalkBack es un menú.
+
 Al mirar uno, deslizando o con las flechas del teclado se pasa al siguiente o al anterior, del más nuevo al más viejo. Los íconos de
 arriba a la derecha son para compartirlo (WhatsApp, correo y demás) y para borrarlo. Un toque en el video lo empieza de nuevo.
 
