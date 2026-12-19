@@ -1084,10 +1084,12 @@ Window {
         // Nada de QtMultimedia se puede crear antes de cargar runik-vision-plugin: Qt decide cómo decodificar los videos
         // con el primer objeto, y el plugin le pide antes que lo haga con el procesador, para poder leer las imágenes.
         Loader {
+            id: medioGrande
             anchors.fill: parent
             active: app.listo
             sourceComponent: Component {
                 Item {
+                    readonly property alias pantalla: salidaGrande
                     VideoOutput {
                         id: salidaGrande
                         anchors.fill: parent
@@ -1111,6 +1113,44 @@ Window {
             source: visible ? app.foto : ''
             fillMode: Image.PreserveAspectFit
             Accessible.ignored: true
+        }
+    }
+    // En grande: los recuadros de lo que detecta. Se analiza la imagen chica de la misma cámara: las medidas van de 0 a 1
+    readonly property rect dondeGrande: {
+        if (mpv && !mpvFallo) {       // mpv muestra el video entero y centrado
+            if (!(mpv.anchoVideo > 0 && mpv.altoVideo > 0)) return Qt.rect(0, 0, 0, 0)
+            const k = Math.min(marco.width / mpv.anchoVideo, marco.height / mpv.altoVideo)
+            const w = mpv.anchoVideo * k, h = mpv.altoVideo * k
+            return Qt.rect((marco.width - w) / 2, (marco.height - h) / 2, w, h)
+        }
+        return medioGrande.item ? medioGrande.item.pantalla.contentRect : Qt.rect(0, 0, 0, 0)
+    }
+    Repeater {
+        model: app.camActual !== null && marco.visible && app.dondeGrande.width > 0 ? app.camActual.vistos : []
+        Rectangle {
+            visible: modelData.grupo === 'persona' || modelData.grupo === 'vehículo' || modelData.grupo === 'animal'
+            x: marco.x + app.dondeGrande.x + modelData.x * app.dondeGrande.width
+            y: marco.y + app.dondeGrande.y + modelData.y * app.dondeGrande.height
+            width: modelData.ancho * app.dondeGrande.width
+            height: modelData.alto * app.dondeGrande.height
+            color: 'transparent'
+            border.color: 'yellow'
+            border.width: 4
+            Rectangle {
+                y: parent.y - marco.y > height ? -height : 0      // arriba del recuadro, o adentro si no entra
+                width: tVisto.implicitWidth + app.fs * 0.4
+                height: tVisto.implicitHeight
+                color: 'black'
+                Text {
+                    id: tVisto
+                    anchors.centerIn: parent
+                    text: modelData.nombre + ' ' + Math.round(modelData.confianza * 100) + ' %'
+                    color: 'yellow'
+                    font.pixelSize: app.fs * 0.8
+                    font.bold: true
+                    Accessible.ignored: true
+                }
+            }
         }
     }
     // En grande: deslizar para los costados cambia de cámara, con el dedo o con el mouse

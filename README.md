@@ -27,6 +27,7 @@ Los datos quedan guardados solo en el celular. **No escribir la clave en el cód
   diez segundos. También lo describe en voz alta: *"Vereda: una persona con una mochila, cerca, a la izquierda. Se acerca"*. Un auto que ya estaba estacionado no avisa.
 - Al ver una cámara en grande, su nombre aparece abajo a la izquierda. **Al tocarlo se cambia**, y los avisos usan ese nombre.
 - Al ver una cámara en grande avisa solo esa. Al volver, o al bloquear el celular, avisan todas.
+- **En grande** también se ven los recuadros de las personas, los vehículos y los animales que detecta, aunque Vigilar esté apagado.
 - **En grande**, en las esquinas de la imagen: la flecha vuelve, el botón rojo graba, el nombre se cambia y **AUTO** hace que esa
   cámara se grabe sola cuando detecta algo. Deslizando para los costados se cambia de cámara y dice cuál es.
 - **Avisos**: elegir si avisa por personas, por vehículos o por los dos, qué cámaras avisan, y si vibra, si habla o las dos cosas.
