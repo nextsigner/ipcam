@@ -75,10 +75,10 @@ Window {
         { n: 'Hikvision', es: /\/Streaming\/Channels\//i, f: function (c, g) { return '/Streaming/Channels/' + c + (g ? '01' : '02') } },
         { n: 'h264/ch1', es: /\/h-?264\/ch/i, f: function (c, g) { return '/h264/ch' + c + '/' + (g ? 'main' : 'subs') + '/av_stream' } }]
     readonly property var cantidades: [1, 2, 4, 6, 8, 9, 16]
-    // Por nombre y no por "vehiculos": ese grupo incluye trenes y aviones, que en un patio son siempre un error
+    // "tren": así ve el detector a las camionetas y furgones de cerca. Se las llama camioneta
     readonly property var avisos: [
-        { n: 'personas y vehículos', l: ['personas', 'auto', 'moto', 'colectivo', 'camión', 'bicicleta'] }, { n: 'solo personas', l: ['personas'] },
-        { n: 'solo vehículos', l: ['auto', 'moto', 'colectivo', 'camión', 'bicicleta'] }]
+        { n: 'personas y vehículos', l: ['personas', 'auto', 'moto', 'colectivo', 'camión', 'bicicleta', 'tren'] }, { n: 'solo personas', l: ['personas'] },
+        { n: 'solo vehículos', l: ['auto', 'moto', 'colectivo', 'camión', 'bicicleta', 'tren'] }]
     readonly property var campos: ({
         ip: 'Dirección IP del DVR, por ejemplo 192.168.1.50',
         puerto: 'Puerto RTSP. Casi siempre es 554. No es el de la página web ni el del servidor',
@@ -307,12 +307,12 @@ Window {
     }
     // Para la pantalla Estado: sin la clave
     function estado() {
-        let n = 0, cambios = 0, falla = '', ms = 0
+        let n = 0, leidas = 0, falla = '', ms = 0
         for (let i = 0; i < camaras.count; i++) {
             const c = camaras.itemAt(i)
             if (!c) continue
             if (c.seVe) n++
-            if (c.huboCambios) cambios++
+            if (c.lee) leidas++
             if (c.vision && c.vision.error !== '') falla = c.vision.error
             if (c.vision) ms = Math.max(ms, c.vision.milisegundos)
         }
@@ -321,7 +321,7 @@ Window {
              + (formato !== '' ? 'Video ' + formato + '. ' : '') + 'Cámaras con imagen: ' + n + ' de ' + cfg.cantidad + '. '
              + (ultimoError !== '' ? 'Último error: ' + ultimoError + '. ' : '') + (!conVision ? 'Sin plugin de visión.'
                 : 'Plugin de visión ' + plugins.version(pluginVision) + (falla !== '' ? ', error: ' + falla : '') + '. Vigilar: ' + (vigilando ? 'sí, ' + revisadas + ' imágenes revisadas' : 'no')
-                + '. Cámaras donde vio movimiento: ' + cambios + '. Certeza mínima: ' + cfg.certeza + ' %. Tarda ' + ms + ' milisegundos. Último visto: ' + (ultimoVisto || 'nada') + '.')
+                + '. Cámaras que puede leer: ' + leidas + '. Certeza mínima: ' + cfg.certeza + ' %. Tarda ' + ms + ' milisegundos. Último visto: ' + (ultimoVisto || 'nada') + '.')
     }
 
     // ---------- Vigilar ----------
@@ -337,6 +337,23 @@ Window {
     onVigilandoChanged: if (typeof dispositivo !== 'undefined') dispositivo.segundoPlano(vigilando, 'Vigilando las cámaras')
     readonly property bool mirando: enFrente && hayDvr && (pagina === 'inicio' || pagina === 'ver')
     onMirandoChanged: if (typeof dispositivo !== 'undefined') dispositivo.pantallaEncendida = mirando
+    function limpiar(L) {
+        const r = []
+        for (let i = 0; i < L.length; i++) {
+            const o = L[i]
+            if (o.ancho * o.alto > 0.7 && o.grupo !== 'persona') continue      // "ve" un vehículo en toda la imagen: es un error
+            if (o.nombre === 'avión' || o.nombre === 'barco') continue
+            r.push(o.nombre === 'tren' ? Object.assign({}, o, { nombre: 'camioneta' }) : o)
+        }
+        return r
+    }
+    // Un vehículo que estaba quieto y arranca. Comparado con su tamaño, porque el recuadro tiembla
+    function seMovio(a, b) {
+        const dx = Math.abs(a.x + a.ancho / 2 - b.x - b.ancho / 2) / Math.max(0.01, a.ancho, b.ancho)
+        const dy = Math.abs(a.y + a.alto - b.y - b.alto) / Math.max(0.01, a.alto, b.alto)
+        const crece = Math.max(a.alto, b.alto) / Math.max(0.01, Math.min(a.alto, b.alto))
+        return dx > 0.3 || dy > 0.25 || crece > 1.35
+    }
     function alertar(n, objeto, todos, antes) {
         const t = describir(objeto, todos, antes)
         ultimaAlerta = Qt.formatTime(new Date(), 'HH:mm') + ' ' + nombreCam(n) + ': ' + t
@@ -345,7 +362,7 @@ Window {
     }
     // Lo que dice al avisar: qué es, qué lleva, dónde está y para dónde va. antes: cuando se lo empezó a ver
     function describir(o, todos, antes) {
-        const una = { 'mochila': 1, 'cartera': 1, 'valija': 1, 'bicicleta': 1, 'moto': 1, 'persona': 1 }
+        const una = { 'mochila': 1, 'cartera': 1, 'valija': 1, 'bicicleta': 1, 'moto': 1, 'persona': 1, 'camioneta': 1 }
         const con = function (x) { return (una[x] ? 'una ' : 'un ') + x }
         let t = con(o.nombre)
         if (o.grupo === 'persona') {
@@ -396,10 +413,11 @@ Window {
         running: app.vigilando
         onRunningChanged: { vueltas = 0; app.revisadas = 0; for (let i = 0; i < camaras.count; i++) camaras.itemAt(i).analizadas = 0 }
         onTriggered: {
-            let n = 0
-            for (let i = 0; i < camaras.count; i++) n += camaras.itemAt(i).analizadas
+            let n = 0, lee = false
+            for (let i = 0; i < camaras.count; i++) { n += camaras.itemAt(i).analizadas; lee = lee || camaras.itemAt(i).lee }
             app.revisadas = n
             if (++vueltas === 7 && n === 0) app.avisar('No está vigilando: el plugin no recibe imágenes. Mirá Ajustes, Estado de la conexión')
+            else if (vueltas === 7 && !lee) app.avisar('No está vigilando: el plugin no puede leer las imágenes. Cerrá Runik del todo y abrí primero esta app')
         }
     }
     // Persona: dos veces. Vehículo: una larga.
@@ -464,7 +482,7 @@ Window {
         const m = /^alerta_\d+-(\d+)-(\d+)_(\d+)-(\d+)-\d+_([^_]+)(?:_(.+))?\.jpg$/.exec(archivo)
         if (!m) return archivo
         const s = function (x) { return x.replace(/-/g, ' ') }
-        return s(m[5]) + (m[6] ? ' en ' + s(m[6]) : '') + ', ' + parseInt(m[2]) + '/' + parseInt(m[1]) + ' a las ' + m[3] + ':' + m[4]
+        return s(m[5]).replace('tren', 'camioneta') + (m[6] ? ' en ' + s(m[6]) : '') + ', ' + parseInt(m[2]) + '/' + parseInt(m[1]) + ' a las ' + m[3] + ':' + m[4]
     }
 
     readonly property var contenido: armar()
@@ -480,7 +498,7 @@ Window {
         if (pagina === 'ver') {
             if (conVision) mas('¿Qué hay?', function () {
                 const c = camaras.itemAt(actual)
-                const t = c && c.vision ? c.vision.describir() : ''
+                const t = c && c.vision ? c.vision.describir().replace('tren', 'camioneta') : ''
                 mensaje = t
                 hablar(t)
             })
@@ -731,7 +749,10 @@ Window {
                 property bool alerta: false
                 property var primeros: ({})
                 property int analizadas: 0        // imágenes que revisó el plugin
-                property bool huboCambios: false  // alguna vez vio moverse algo: lee bien las imágenes
+                property bool lee: false          // el plugin puede leer las imágenes
+                property var movidos: ({})
+                property var vistos: []
+                property double ultimoVehiculo: 0
                 visible: app.pagina === 'inicio'
                 x: (index % marco.columnas) * width
                 y: Math.floor(index / marco.columnas) * height
@@ -756,6 +777,16 @@ Window {
                     mp.source = url
                     mp.play()
                 }
+                function avisar(o, todos) {
+                    const ahora = Date.now()
+                    if (o.grupo === 'vehículo') {       // el plugin y seMovio pueden avisar por el mismo
+                        if (ahora - ultimoVehiculo < 20000) return
+                        ultimoVehiculo = ahora
+                    }
+                    alerta = true
+                    tAlerta.restart()
+                    app.alertar(index, o, todos, primeros[o.id])
+                }
                 function crearVision() {
                     if (!app.conVision) return
                     let v = null
@@ -769,18 +800,25 @@ Window {
                     v.umbral = Qt.binding(function () { return cfg.certeza / 100 })
                     v.vigilar = Qt.binding(function () { return cam.vigila })
                     v.activo = Qt.binding(function () { return cam.vigila || cam.laGrande })
-                    v.objetosChanged.connect(function () {      // dónde estaba cada uno al aparecer
-                        const L = v.objetos
+                    v.objetosChanged.connect(function () {
+                        const L = app.limpiar(v.objetos)
+                        cam.vistos = L
                         if (cam.vigila) cam.analizadas++
-                        if (v.movimiento > 0) cam.huboCambios = true
-                        for (let i = 0; i < L.length; i++) if (L[i].grupo === 'persona' || L[i].grupo === 'vehículo') app.ultimoVisto = L[i].nombre + ' ' + Math.round(L[i].confianza * 100) + ' % en ' + app.nombreCam(index) + ', ' + Qt.formatTime(new Date(), 'HH:mm:ss')
-                        if (Object.keys(cam.primeros).length > 300) cam.primeros = {}
-                        for (let i = 0; i < L.length; i++) if (!cam.primeros[L[i].id]) cam.primeros[L[i].id] = L[i]
+                        if (v.milisegundos > 5) cam.lee = true
+                        if (Object.keys(cam.primeros).length > 300) { cam.primeros = {}; cam.movidos = {} }
+                        for (let i = 0; i < L.length; i++) {
+                            const o = L[i]
+                            if (o.grupo !== 'persona' && o.grupo !== 'vehículo') continue
+                            app.ultimoVisto = o.nombre + ' ' + Math.round(o.confianza * 100) + ' % en ' + app.nombreCam(index) + ', ' + Qt.formatTime(new Date(), 'HH:mm:ss')
+                            if (!cam.primeros[o.id]) { cam.primeros[o.id] = o; continue }      // dónde estaba al aparecer
+                            if (!cam.vigila || o.grupo !== 'vehículo' || cfg.avisar === 'solo personas' || cam.movidos[o.id] > 1) continue
+                            if (!app.seMovio(cam.primeros[o.id], o)) cam.movidos[o.id] = 0
+                            else if ((cam.movidos[o.id] = (cam.movidos[o.id] || 0) + 1) === 2) cam.avisar(o, L)
+                        }
                     })
                     v.alarma.connect(function (nombre, objeto) {
-                        cam.alerta = true
-                        tAlerta.restart()
-                        app.alertar(index, objeto, v.objetos, cam.primeros[objeto.id])
+                        const L = app.limpiar([objeto])
+                        if (L.length > 0) cam.avisar(L[0], cam.vistos)
                     })
                     v.videoSink = salida.videoSink
                     vision = v
@@ -821,7 +859,7 @@ Window {
                     Accessible.ignored: true
                 }
                 Repeater {
-                    model: cam.vision !== null && cam.vigila && cam.visible ? cam.vision.objetos : []
+                    model: cam.vision !== null && cam.vigila && cam.visible ? cam.vistos : []
                     Rectangle {
                         visible: modelData.grupo === 'persona' || modelData.grupo === 'vehículo'
                         x: salida.x + salida.contentRect.x + modelData.x * salida.contentRect.width
@@ -881,19 +919,29 @@ Window {
             }
         }
         // En grande: el reproductor de Qt. Con runik-video-plugin se agrega otro encima (crearMpv)
-        VideoOutput {
-            id: salidaGrande
+        // Nada de QtMultimedia se puede crear antes de cargar runik-vision-plugin: Qt decide cómo decodificar los videos
+        // con el primer objeto, y el plugin le pide antes que lo haga con el procesador, para poder leer las imágenes.
+        Loader {
             anchors.fill: parent
-            visible: app.pagina === 'ver' && app.grande !== ''
-            fillMode: VideoOutput.PreserveAspectFit
-            Accessible.ignored: true
-        }
-        MediaPlayer {
-            id: mpGrande
-            videoOutput: salidaGrande
-            source: app.grande
-            onSourceChanged: if (app.grande !== '') play()
-            onErrorOccurred: if (app.verGrande) tGrande.restart()
+            active: app.listo
+            sourceComponent: Component {
+                Item {
+                    VideoOutput {
+                        id: salidaGrande
+                        anchors.fill: parent
+                        visible: app.pagina === 'ver' && app.grande !== ''
+                        fillMode: VideoOutput.PreserveAspectFit
+                        Accessible.ignored: true
+                    }
+                    MediaPlayer {
+                        id: mpGrande
+                        videoOutput: salidaGrande
+                        source: app.grande
+                        onSourceChanged: if (app.grande !== '') play()
+                        onErrorOccurred: if (app.verGrande) tGrande.restart()
+                    }
+                }
+            }
         }
         Image {
             anchors.fill: parent
