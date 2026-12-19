@@ -72,6 +72,7 @@ Window {
         property int certeza: 35                  // por ciento. Lo que el detector ve con menos, no cuenta
         property string voz: ''                   // 'no': solo vibra
         property string areas: '{}'               // por cámara: {"4": [[x, y, ancho, alto], ...]}, de 0 a 1
+        property bool ancha: true                 // estirar a 16:9: muchos DVR mandan la imagen angosta
         property bool mandarPc: true              // pasar los videos a la PC y borrarlos del celular
         property string pcDireccion: ''           // vacío: lo que está cargado en wsrungui
         property string pcClave: ''
@@ -92,6 +93,12 @@ Window {
         cola = []
         tCola.stop()
         if (vigilando && typeof accesibilidad !== 'undefined') accesibilidad.callar()
+    }
+    // El lugar de la imagen dentro de un ancho y alto: el más grande de 16:9, o todo
+    function lugar(w, h) {
+        if (!cfg.ancha || w <= 0 || h <= 0) return Qt.rect(0, 0, w, h)
+        const a = Math.min(w, h * 16 / 9), b = a * 9 / 16
+        return Qt.rect((w - a) / 2, (h - b) / 2, a, b)
     }
     readonly property bool conVoz: cfg.voz !== 'no'
     // Dónde está cada cámara en el DVR. c: cámara, desde 1. g: en grande
@@ -123,7 +130,8 @@ Window {
     Shortcut { sequence: 'Delete'; enabled: app.conArchivo; autoRepeat: false; onActivated: app.preguntarBorrar(true) }
     Shortcut { sequences: ['Return', 'Enter']; enabled: app.pagina === 'borrar'; autoRepeat: false; onActivated: app.borrarGuardado() }
     Shortcut { sequence: 'Space'; enabled: app.pagina === 'ver'; autoRepeat: false; onActivated: app.alternarGrabar() }
-    onClosing: (c) => { if (pagina !== 'inicio' || menuAbierto) { c.accepted = false; atras() } }
+    // Qt.quit() también pregunta acá: si se le dice que no, no sale
+    onClosing: (c) => { if (!saliendo && (pagina !== 'inicio' || menuAbierto)) { c.accepted = false; atras() } }
 
     // ---------- Plugins ----------
     function cargar() {
@@ -501,6 +509,7 @@ Window {
         if (m.error !== '') { m.destroy(); return }
         m.visible = Qt.binding(function () { return app.enCamara && !app.mpvFallo })
         m.poner('cache', 'no')
+        m.poner('video-aspect-override', cfg.ancha ? '16:9' : 'no')
         m.listo.connect(function () { mpvAnduvo = true })
         m.fin.connect(function () { if (verGrande) tGrande.restart() })
         m.fallo.connect(function () {
@@ -819,7 +828,8 @@ Window {
     onAcostadoChanged: menuAcostado = false
     // Acostado, el menú tapa las cámaras y se puede cerrar. Vertical está siempre a la vista
     readonly property bool menuAbierto: menuAcostado && acostado && !conVozSiempre && hayDvr && acceso !== 'mal'
-    function salir() { Qt.quit() }
+    property bool saliendo: false
+    function salir() { saliendo = true; Qt.quit() }
     function cerrarMenu() { menuAcostado = false }
     function atras() { const f = contenido.atras || contenido.volver; if (f) f() }
     function nombreFecha(archivo) {     // alerta_2026-12-19_01-45-10_persona_Cámara-1.jpg
@@ -931,6 +941,11 @@ Window {
                 mas('Descargar el plugin de video, para ver mejor en grande', function () { bajando = true; avisar('Descargando. Son varias decenas de megas...'); plugins.instalar(pluginVideo) })
             mas('Certeza mínima: ' + cfg.certeza + ' %', a('certeza'))
             if (hayDvr) mas('Estado de la conexión', a('estado'))
+            mas('Imagen: ' + (cfg.ancha ? 'a lo ancho, 16:9' : 'como la manda el DVR'), function () {
+                cfg.ancha = !cfg.ancha
+                if (mpv) mpv.poner('video-aspect-override', cfg.ancha ? '16:9' : 'no')
+                leer(cfg.ancha ? 'A lo ancho' : 'Como la manda el DVR')
+            })
             mas('Guardar los videos en la PC: ' + siNo(cfg.mandarPc), a('pc'))
             mas('Cómo se usa', a('ayuda'))
             return { texto: 'Ajustes', opciones: o, volver: a('inicio') }
@@ -1238,6 +1253,7 @@ Window {
                         grabador = g
                     }
                     grabaAuto = sola
+                    if (typeof grabador.pantallaAncha === 'boolean') grabador.pantallaAncha = cfg.ancha
                     grabador.fuente = app.direccion(index, true)
                     archivoGrabando = 'grabacion_' + Qt.formatDateTime(new Date(), 'yyyy-MM-dd_HH-mm-ss') + (sola ? '_auto_' : '_manual_')
                                     + app.nombreCam(index).replace(/[^A-Za-z0-9ÁÉÍÓÚÜÑáéíóúüñ]+/g, '-') + '.mp4'
@@ -1262,6 +1278,7 @@ Window {
                         v = Qt.createQmlObject('import runik.Vision; Vision { activo: false; modelo: "rapido"; porSegundo: 3 }', cam, 'vision')
                     } catch (e) { app.avisar('No se pudo iniciar el plugin: ' + e); return }
                     v.carpetaFotos = app.carpetaFotos
+                    if (typeof v.pantallaAncha === 'boolean') v.pantallaAncha = Qt.binding(function () { return cfg.ancha })     // desde 1.4
                     v.etiqueta = Qt.binding(function () { return app.nombreCam(index) })
                     v.avisarPor = Qt.binding(function () { return app.avisos.find(function (x) { return x.n === cfg.avisar }).l })
                     if (app.conAreas) v.areas = Qt.binding(function () { return app.areasDe(index) })
@@ -1324,9 +1341,12 @@ Window {
                 }
                 VideoOutput {
                     id: salida
-                    anchors.fill: parent
-                    anchors.margins: 2
-                    fillMode: VideoOutput.PreserveAspectFit
+                    readonly property rect caja: app.lugar(cam.width - 4, cam.height - 4)
+                    x: 2 + caja.x
+                    y: 2 + caja.y
+                    width: caja.width
+                    height: caja.height
+                    fillMode: cfg.ancha ? VideoOutput.Stretch : VideoOutput.PreserveAspectFit
                     Accessible.ignored: true
                 }
                 Repeater {
@@ -1413,9 +1433,13 @@ Window {
                     readonly property alias pantalla: salidaGrande
                     VideoOutput {
                         id: salidaGrande
-                        anchors.fill: parent
+                        readonly property rect caja: app.lugar(marco.width, marco.height)
+                        x: caja.x
+                        y: caja.y
+                        width: caja.width
+                        height: caja.height
                         visible: (app.enCamara || app.pagina === 'video') && app.grande !== ''
-                        fillMode: VideoOutput.PreserveAspectFit
+                        fillMode: cfg.ancha ? VideoOutput.Stretch : VideoOutput.PreserveAspectFit
                         Accessible.ignored: true
                     }
                     MediaPlayer {
@@ -1429,10 +1453,14 @@ Window {
             }
         }
         Image {
-            anchors.fill: parent
+            readonly property rect caja: app.lugar(marco.width, marco.height)
+            x: caja.x
+            y: caja.y
+            width: caja.width
+            height: caja.height
             visible: app.pagina === 'foto'
             source: visible ? app.foto : ''
-            fillMode: Image.PreserveAspectFit
+            fillMode: cfg.ancha ? Image.Stretch : Image.PreserveAspectFit
             Accessible.ignored: true
         }
     }
@@ -1444,7 +1472,8 @@ Window {
             const w = mpv.anchoVideo * k, h = mpv.altoVideo * k
             return Qt.rect((marco.width - w) / 2, (marco.height - h) / 2, w, h)
         }
-        return medioGrande.item ? medioGrande.item.pantalla.contentRect : Qt.rect(0, 0, 0, 0)
+        const p = medioGrande.item ? medioGrande.item.pantalla : null
+        return p ? Qt.rect(p.x + p.contentRect.x, p.y + p.contentRect.y, p.contentRect.width, p.contentRect.height) : Qt.rect(0, 0, 0, 0)
     }
     Repeater {
         model: app.camActual !== null && marco.visible && app.dondeGrande.width > 0 ? app.camActual.vistos : []

@@ -33,6 +33,8 @@ Los datos quedan guardados solo en el celular. **No escribir la clave en el cód
   cámara se grabe sola cuando detecta algo, solo mientras se la está viendo en grande y aunque Vigilar esté apagado. Deslizando para los costados se cambia de cámara y dice cuál es.
 - **Avisos**: elegir si avisa por personas, por vehículos o por los dos, qué cámaras avisan, y si vibra, si habla o las dos cosas.
   Las fotos quedan en `Documents/CamarasDVR`.
+- **Ajustes > Imagen**: muchos DVR mandan la imagen angosta, y la gente se ve flaca. Por eso se estira a 16:9. Si alguna se ve demasiado ancha,
+  elegir "como la manda el DVR".
 - **Ajustes > Certeza mínima**: de 20 a 90 %, empieza en 35 %. Si no avisa, bajarla. Si avisa por cosas que no son, subirla. Mientras
   vigila, en la grilla se ve con qué porcentaje reconoce a cada uno.
 - Se puede bloquear el celular mientras vigila, pero no cerrar Runik. Gasta batería: conviene dejarlo enchufado.
