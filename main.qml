@@ -119,6 +119,9 @@ Window {
     Shortcut { sequence: 'Escape'; onActivated: app.close() }
     Shortcut { sequence: 'Right'; enabled: app.pagina === 'ver' || app.conArchivo; onActivated: app.pasar(1) }
     Shortcut { sequence: 'Left'; enabled: app.pagina === 'ver' || app.conArchivo; onActivated: app.pasar(-1) }
+    // Suprimir pregunta si se borra la foto o el video. Ahí, Enter es sí y Escape es no
+    Shortcut { sequence: 'Delete'; enabled: app.conArchivo; autoRepeat: false; onActivated: app.preguntarBorrar(true) }
+    Shortcut { sequences: ['Return', 'Enter']; enabled: app.pagina === 'borrar'; autoRepeat: false; onActivated: app.borrarGuardado() }
     Shortcut { sequence: 'Space'; enabled: app.pagina === 'ver'; autoRepeat: false; onActivated: app.alternarGrabar() }
     onClosing: (c) => { if (pagina !== 'inicio' || menuAbierto) { c.accepted = false; atras() } }
 
@@ -761,22 +764,39 @@ Window {
         const si = typeof AndroidShare !== 'undefined' && AndroidShare.compartirArchivo(guardado, pagina === 'video' ? 'video/mp4' : 'image/jpeg', nombreGuardado())
         if (!si) { mensaje = 'No se pudo compartir'; hablar(mensaje) }
     }
+    function preguntarBorrar(conTeclado) {
+        borrar = pagina
+        ir('borrar')
+        if (conTeclado) hablar('¿Borrar ' + (borrar === 'foto' ? 'esta foto' : 'este video') + '? Enter, sí. Escape, no')
+    }
+    // Después de borrar se sigue con el de al lado. Si era el último que quedaba, a la lista
+    function seguirCon(n) {
+        if (n === '') { ir(borrar === 'video' ? 'videos' : 'alertas'); return }
+        if (borrar === 'video') nombreArchivo = n; else foto = carpetaFotos + '/' + n
+        ir(borrar)
+    }
+    function alLado() {
+        const L = borrar === 'video' ? todosLosVideos : []
+        if (borrar !== 'video') for (let i = 0; i < fotos.count; i++) L.push(fotos.get(i, 'fileName'))
+        const k = L.indexOf(borrar === 'video' ? nombreArchivo : foto.substring(foto.lastIndexOf('/') + 1))
+        return L[k + 1] || (k > 0 ? L[k - 1] : '')
+    }
     function borrarGuardado() {
-        const n = nombreArchivo
+        const n = nombreArchivo, otro = alLado()
         if (borrar === 'video' && !enCelular(n)) {
             pc.pedir('DELETE', '/cam/video/' + n, {}, function (ok, d, error) {
                 if (ok) {
                     cfg.enPc = JSON.stringify(enPc.filter(function (x) { return x !== n }))
                     borrarTemporal()
-                    ir('videos')
-                    leer('Borrado de la PC')
+                    seguirCon(otro)
+                    hablar('Borrado de la PC')
                 } else { mensaje = 'No se pudo borrar de la PC: ' + error; hablar(mensaje) }
             })
             return
         }
         borrarLocal(borrar === 'video' ? rutaVideo(n) : foto)
-        ir(borrar === 'video' ? 'videos' : 'alertas')
-        leer('Borrado')
+        seguirCon(otro)
+        hablar('Borrado')
     }
     Timer { id: tGrande; interval: 4000; onTriggered: app.abrirGrande() }
 
@@ -892,7 +912,7 @@ Window {
                 mas('Anterior', function () { cambiarArchivo(-1) })
                 mas('Compartir', compartir)
             }
-            mas('Borrar', function () { borrar = pagina; ir('borrar') })
+            mas('Borrar', function () { preguntarBorrar(false) })
             return { texto: pagina === 'video' ? textoVideo() : nombreGuardado(), opciones: o, volver: a(pagina === 'video' ? 'videos' : 'alertas') }
         }
         if (pagina === 'borrar') {
@@ -1594,7 +1614,7 @@ Window {
         x: marco.x + marco.width - width - (bCompartir.visible ? bCompartir.width + app.fb * 0.3 : 0)
         y: marco.y
         leyenda: 'Borrar'
-        onActivado: { if (app.pagina === 'areas') app.borrarArea(); else { app.borrar = app.pagina; app.ir('borrar') } }
+        onActivado: { if (app.pagina === 'areas') app.borrarArea(); else app.preguntarBorrar(false) }
         Rectangle { color: 'white'; width: app.fb * 0.4; height: app.fb * 0.14; x: app.fb * 0.9; y: app.fb * 0.34 }
         Rectangle { color: 'white'; width: app.fb * 1.1; height: app.fb * 0.16; x: app.fb * 0.55; y: app.fb * 0.5 }
         Rectangle { color: 'white'; width: app.fb * 0.8; height: app.fb * 0.9; x: app.fb * 0.7; y: app.fb * 0.74; radius: app.fb * 0.1 }

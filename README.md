@@ -41,6 +41,7 @@ Los datos quedan guardados solo en el celular. **No escribir la clave en el cód
 |---|---|
 | Escape | Lo mismo que el botón atrás de Android |
 | Flechas a los costados | Cambia de cámara, viendo una en grande. Saltea las que no tienen imagen. En una foto o un video, pasa a otro |
+| Suprimir | En una foto o un video, pregunta si se borra: Enter es sí y Escape es no. Después sigue con el de al lado |
 | Barra espaciadora | Empieza o termina de grabar la que se está viendo |
 
 ### Áreas de detección
