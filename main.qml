@@ -30,6 +30,7 @@ Window {
 
     property bool listo: false                    // ya se sabe qué plugins hay: se pueden abrir las cámaras
     property bool conVision: false
+    property bool conGrabar: false                // el plugin de visión es 1.2 o más nuevo
     property bool hayVideo: false
     property bool bajando: false
     property string pagina: 'inicio'
@@ -67,6 +68,7 @@ Window {
         property bool vibrar: true
         property int certeza: 35                  // por ciento. Lo que el detector ve con menos, no cuenta
         property string voz: ''                   // 'no': solo vibra
+        property string autoGrabar: ','           // cámaras que se graban solas al detectar: ",2,5,"
     }
     // Mirando una cámara en grande, avisa solo esa. Con el celular bloqueado o en otra app, vuelven a avisar todas
     readonly property int soloEsta: enFrente && (pagina === 'ver' || pagina === 'escribir' && campo === 'nombre') ? actual : -1
@@ -95,6 +97,11 @@ Window {
 
     Component.onCompleted: Qt.callLater(cargar)
     Component.onDestruction: if (typeof dispositivo !== 'undefined') { dispositivo.segundoPlano(false); dispositivo.pantallaEncendida = false }
+    // El Escape del teclado hace lo mismo que el botón atrás de Android
+    Shortcut { sequence: 'Escape'; onActivated: app.close() }
+    Shortcut { sequence: 'Right'; enabled: app.pagina === 'ver'; onActivated: app.cambiarCamara(1) }
+    Shortcut { sequence: 'Left'; enabled: app.pagina === 'ver'; onActivated: app.cambiarCamara(-1) }
+    Shortcut { sequence: 'Space'; enabled: app.pagina === 'ver'; autoRepeat: false; onActivated: app.alternarGrabar() }
     onClosing: (c) => { if (pagina !== 'inicio') { c.accepted = false; atras() } }
 
     // ---------- Plugins ----------
@@ -124,6 +131,7 @@ Window {
     function usarVision() {
         const p = ('' + plugins.version(pluginVision)).split('.').map(function (x) { return parseInt(x) || 0 })
         conVision = p[0] > 1 || p[0] === 1 && p[1] >= 1
+        conGrabar = p[0] > 1 || p[0] === 1 && p[1] >= 2
         listo = true
         mensaje = ''
         if (!conVision) avisar('Para avisar hace falta una versión más nueva de ' + pluginVision + '. Está en Ajustes')
@@ -341,7 +349,9 @@ Window {
                        : 'Vigilancia detenida')
     }
     // Las cámaras son de la red: se puede seguir con la pantalla apagada
-    onVigilandoChanged: if (typeof dispositivo !== 'undefined') dispositivo.segundoPlano(vigilando, 'Vigilando las cámaras')
+    property int grabaciones: 0                   // cuántas hay andando
+    readonly property bool trabajando: vigilando || grabaciones > 0
+    onTrabajandoChanged: if (typeof dispositivo !== 'undefined') dispositivo.segundoPlano(trabajando, 'Cámaras: vigilando o grabando')
     readonly property bool mirando: enFrente && hayDvr && (pagina === 'inicio' || pagina === 'ver')
     onMirandoChanged: if (typeof dispositivo !== 'undefined') dispositivo.pantallaEncendida = mirando
     function limpiar(L) {
@@ -469,6 +479,59 @@ Window {
         mpv = m
         mpvFallo = false
     }
+    readonly property var camActual: pagina === 'ver' && camaras.count > actual ? camaras.itemAt(actual) : null
+    // La siguiente (1) o la anterior (-1) que tenga imagen
+    function cambiarCamara(paso) {
+        const n = cfg.cantidad
+        for (let i = 1; i < n; i++) {
+            const k = ((actual + paso * i) % n + n) % n
+            const c = camaras.itemAt(k)
+            if (!c || !c.conectada) continue
+            actual = k
+            mensaje = ''
+            hablar(nombreCam(k))
+            return
+        }
+        mensaje = 'No hay otra cámara conectada'
+        hablar(mensaje)
+    }
+
+    // ---------- Grabar ----------
+    function puedeGrabar() {
+        if (conGrabar) return true
+        mensaje = 'Para grabar hace falta ' + pluginVision + ' 1.2 o más nuevo. Está en Ajustes'
+        hablar(mensaje)
+        return false
+    }
+    function alternarGrabar() {
+        const c = camaras.itemAt(actual)
+        if (!c || !puedeGrabar()) return
+        mensaje = ''
+        if (c.estadoGrabar === '') { c.grabar(false); hablar('Grabando') }
+        else if (c.estadoGrabar !== 'cerrando') c.pararGrabar()
+    }
+    function grabaSola(n) { return cfg.autoGrabar.indexOf(',' + n + ',') >= 0 }
+    function alternarAuto() {
+        if (!puedeGrabar()) return
+        const si = !grabaSola(actual)
+        cfg.autoGrabar = si ? cfg.autoGrabar + actual + ',' : cfg.autoGrabar.replace(',' + actual + ',', ',')
+        const empezar = si && !vigilando              // sin vigilar no detecta nada
+        if (empezar) { vigilando = true; ultimaAlerta = '' }
+        mensaje = ''
+        hablar(!si ? 'No graba sola' : !seVigila(actual) ? 'Graba sola al detectar, pero esta cámara tiene los avisos apagados: prendelos en Avisos'
+                                     : 'Graba sola al detectar' + (empezar ? '. Empieza a vigilar' : ''))
+    }
+    function nombreVideo(archivo) {     // grabacion_2026-12-19_01-45-10_auto_Vereda.mp4
+        const m = /^grabacion_\d+-(\d+)-(\d+)_(\d+)-(\d+)-\d+_(manual|auto)_(.+)\.mp4$/.exec(archivo)
+        return m ? m[6].replace(/-/g, ' ') + ', ' + parseInt(m[2]) + '/' + parseInt(m[1]) + ' a las ' + m[3] + ':' + m[4] + (m[5] === 'auto' ? ', automática' : '') : archivo
+    }
+    property string video: ''                     // el que se está mirando
+    function verVideo() { grande = ''; Qt.callLater(function () { if (pagina === 'video') grande = video }) }
+    function borrarVideo() {
+        if (typeof unik !== 'undefined') unik.deleteFile(decodeURIComponent(video.replace(/^file:\/\//, '')))
+        ir('videos')
+        leer('Borrado')
+    }
     Timer { id: tGrande; interval: 4000; onTriggered: app.abrirGrande() }
 
     // ---------- Navegación ----------
@@ -481,6 +544,8 @@ Window {
         hoja = 0
         marcada = -1
         if (pagina === 'escribir') Qt.callLater(entrada.empezar)
+        if (pagina === 'video') verVideo()
+        else if (pagina !== 'ver') grande = ''
         tDecir.restart()
     }
     onAcostadoChanged: menuAcostado = false
@@ -509,7 +574,12 @@ Window {
                 mensaje = t
                 hablar(t)
             })
-            if (cfg.cantidad > 1) mas('La siguiente', function () { actual = (actual + 1) % cfg.cantidad; mensaje = ''; leer(nombreCam(actual)) })
+            if (cfg.cantidad > 1) {
+                mas('La siguiente', function () { cambiarCamara(1) })
+                mas('La anterior', function () { cambiarCamara(-1) })
+            }
+            mas(camActual && camActual.estadoGrabar !== '' ? 'Dejar de grabar' : 'Grabar', alternarGrabar)
+            mas('Grabar sola al detectar: ' + siNo(grabaSola(actual)), alternarAuto)
             mas('Cambiarle el nombre', function () { escribir('nombre') })
             return { texto: nombreCam(actual) + (vigilando ? (seVigila(actual) ? '. Avisa solo esta' : '. Esta no avisa') : ''), opciones: o, volver: a('inicio') }
         }
@@ -527,6 +597,7 @@ Window {
             })
             mas('Qué cámaras avisan', a('vigiladas'))
             mas('Fotos de los avisos', a('alertas'))
+            mas('Videos grabados', a('videos'))
             return { texto: 'Avisos', opciones: o, volver: a('inicio') }
         }
         if (pagina === 'vigiladas') {
@@ -540,6 +611,22 @@ Window {
             }
             return { texto: fotos.count > 0 ? 'Avisos, del más nuevo al más viejo' : 'No hay fotos guardadas', opciones: o, volver: a('avisos') }
         }
+        if (pagina === 'videos') {
+            for (let i = 0; i < Math.min(videos.count, 100); i++) {
+                const n = videos.get(i, 'fileName')
+                mas(nombreVideo(n), function () { video = carpetaFotos + '/' + n; ir('video') })
+            }
+            return { texto: videos.count > 0 ? 'Videos, del más nuevo al más viejo' : 'No hay videos grabados', opciones: o, volver: a('avisos') }
+        }
+        if (pagina === 'video') {
+            mas('Verlo de nuevo', verVideo)
+            mas('Borrarlo', a('borrar'))
+            return { texto: nombreVideo(video.substring(video.lastIndexOf('/') + 1)), opciones: o, volver: a('videos') }
+        }
+        if (pagina === 'borrar') {
+            mas('Sí, borrarlo', borrarVideo)
+            return { texto: '¿Borrar este video? ' + nombreVideo(video.substring(video.lastIndexOf('/') + 1)), opciones: o, tVolver: 'No, dejarlo', volver: a('video') }
+        }
         if (pagina === 'foto') return { texto: nombreFecha(foto.substring(foto.lastIndexOf('/') + 1)), opciones: o, volver: a('alertas') }
         if (pagina === 'ajustes') {
             mas('Datos del DVR', a('dvr'))
@@ -547,8 +634,8 @@ Window {
                 cfg.cantidad = cantidades[(cantidades.indexOf(cfg.cantidad) + 1) % cantidades.length]
                 leer('' + cfg.cantidad)
             })
-            if (listo && !conVision && !bajando && typeof plugins !== 'undefined')
-                mas('Descargar el plugin para avisar', function () { bajando = true; avisar('Descargando...'); plugins.instalar(pluginVision) })
+            if (listo && !conGrabar && !bajando && typeof plugins !== 'undefined')
+                mas(conVision ? 'Actualizar el plugin, para grabar' : 'Descargar el plugin para avisar', function () { bajando = true; avisar('Descargando...'); plugins.instalar(pluginVision) })
             if (listo && !hayVideo && !bajando && typeof plugins !== 'undefined')
                 mas('Descargar el plugin de video, para ver mejor en grande', function () { bajando = true; avisar('Descargando. Son varias decenas de megas...'); plugins.instalar(pluginVideo) })
             mas('Certeza mínima: ' + cfg.certeza + ' %', a('certeza'))
@@ -590,7 +677,7 @@ Window {
             return { texto: campos[campo] || '', opciones: o, volver: a(campo === 'nombre' ? 'ver' : 'dvr') }
         }
         if (pagina === 'ayuda') {
-            return { texto: 'El celular tiene que estar en la misma red Wi-Fi que el DVR. Acostado se ven solo las cámaras: un toque agranda una y otro toque vuelve. '
+            return { texto: 'El celular tiene que estar en la misma red Wi-Fi que el DVR. Acostado se ven solo las cámaras: un toque agranda una. Ahí, la flecha o Escape vuelve, deslizar o las flechas del teclado cambia de cámara, y el botón rojo o la barra espaciadora graba. '
                           + 'Vigilar avisa cuando aparece una persona o un vehículo. Persona: vibra dos veces. Vehículo: una vibración larga. También dice qué cámara es, qué ve, dónde está y para dónde va. '
                           + 'Se puede apagar la pantalla, pero no cerrar Runik. Puede equivocarse o no ver algo, sobre todo de noche o de lejos: no reemplaza a una alarma.',
                      largo: true, opciones: o, volver: a('ajustes') }
@@ -616,7 +703,10 @@ Window {
         return L.slice(h * 5, h * 5 + 5).concat([{ t: 'Ver más. Página ' + (h + 1) + ' de ' + total, f: function () { hoja = (h + 1) % total; marcada = -1; decirTodo() } }], fin)
     }
     function textoArriba() { return mensaje !== '' ? mensaje : contenido.texto }
-    function decirTodo() { leer(textoArriba() + '. ' + filas.length + (filas.length === 1 ? ' opción.' : ' opciones.')) }
+    function decirTodo() {
+        if (pagina === 'ver' && !conVozSiempre) hablar(nombreCam(actual))
+        else leer(textoArriba() + '. ' + filas.length + (filas.length === 1 ? ' opción.' : ' opciones.'))
+    }
     Timer { id: tDecir; interval: 350; onTriggered: app.decirTodo() }
     function queHay(x, y) {
         if (cabeza.contains(cabeza.mapFromItem(app.contentItem, x, y))) return 0
@@ -689,6 +779,14 @@ Window {
     }
 
     FolderListModel {
+        id: videos
+        folder: app.carpetaFotos
+        nameFilters: ["grabacion_*.mp4"]
+        showDirs: false
+        sortField: FolderListModel.Name
+        sortReversed: true
+    }
+    FolderListModel {
         id: fotos
         folder: app.carpetaFotos
         nameFilters: ["alerta_*.jpg"]
@@ -698,7 +796,7 @@ Window {
     }
 
     // ---------- Lo que se ve ----------
-    readonly property bool conImagen: hayDvr && acceso !== 'mal' && (pagina === 'inicio' || pagina === 'ver') || pagina === 'foto'
+    readonly property bool conImagen: hayDvr && acceso !== 'mal' && (pagina === 'inicio' || pagina === 'ver') || pagina === 'foto' || pagina === 'video'
     Text {
         id: cabeza
         visible: !app.soloImagen
@@ -760,6 +858,15 @@ Window {
                 property var movidos: ({})
                 property var vistos: []
                 property double ultimoVehiculo: 0
+                property int luz: -1              // -1: no se sabe. Cerca de 0: el canal no tiene cámara
+                property int medidas: 0
+                readonly property bool conectada: !fallo && !(luz >= 0 && luz < 8) && (seVe || demora < 2)
+                property var grabador: null
+                property bool grabaAuto: false
+                property double grabarHasta: 0
+                readonly property string estadoGrabar: grabador !== null ? grabador.estado : ''
+                readonly property bool ocupado: estadoGrabar !== ''
+                onOcupadoChanged: app.grabaciones += ocupado ? 1 : -1
                 visible: app.pagina === 'inicio'
                 x: (index % marco.columnas) * width
                 y: Math.floor(index / marco.columnas) * height
@@ -793,6 +900,41 @@ Window {
                     alerta = true
                     tAlerta.restart()
                     app.alertar(index, o, todos, primeros[o.id])
+                    if (app.grabaSola(index) && app.conGrabar) {
+                        grabarHasta = ahora + 20000
+                        // Hasta dos a la vez: cada una ocupa el procesador y el Wi-Fi
+                        if (!ocupado && app.grabaciones < 2) grabar(true)
+                    }
+                }
+                function grabar(sola) {
+                    if (grabador === null) {
+                        const g = Qt.createQmlObject('import runik.Vision; Grabador { }', cam, 'grabador')
+                        g.terminado.connect(function () {
+                            if (cam.grabaAuto) g.dejarUltimos(app.carpetaFotos, 'grabacion_*_auto_*.mp4', 100)
+                            else app.hablar('Video guardado')
+                        })
+                        g.fallo.connect(function (e) {
+                            app.ultimoError = app.nombreCam(index) + ': ' + e
+                            if (!cam.grabaAuto) { app.mensaje = e; app.hablar(e) }
+                        })
+                        grabador = g
+                    }
+                    grabaAuto = sola
+                    grabador.fuente = app.direccion(index, true)
+                    grabador.grabar(app.carpetaFotos + '/grabacion_' + Qt.formatDateTime(new Date(), 'yyyy-MM-dd_HH-mm-ss') + (sola ? '_auto_' : '_manual_')
+                                    + app.nombreCam(index).replace(/[^A-Za-z0-9ÁÉÍÓÚÜÑáéíóúüñ]+/g, '-') + '.mp4')
+                }
+                function pararGrabar() { if (grabador !== null) grabador.detener() }
+                // La automática sigue mientras haya una persona, hasta tres minutos
+                Timer {
+                    interval: 1000
+                    repeat: true
+                    running: cam.grabaAuto && cam.estadoGrabar === 'grabando'
+                    onTriggered: {
+                        const ahora = Date.now()
+                        if (cam.vistos.some(function (o) { return o.grupo === 'persona' })) cam.grabarHasta = Math.max(cam.grabarHasta, ahora + 10000)
+                        if (ahora > cam.grabarHasta || cam.grabador.segundos >= 180) cam.pararGrabar()
+                    }
                 }
                 function crearVision() {
                     if (!app.conVision) return
@@ -806,12 +948,13 @@ Window {
                     v.ahorrar = Qt.binding(function () { return !cam.laGrande })
                     v.umbral = Qt.binding(function () { return cfg.certeza / 100 })
                     v.vigilar = Qt.binding(function () { return cam.vigila })
-                    v.activo = Qt.binding(function () { return cam.vigila || cam.laGrande })
+                    v.activo = Qt.binding(function () { return cam.vigila || cam.laGrande || app.conGrabar && cam.luz < 0 })
                     v.objetosChanged.connect(function () {
                         const L = app.limpiar(v.objetos)
                         cam.vistos = L
                         if (cam.vigila) cam.analizadas++
                         if (v.milisegundos > 5) cam.lee = true
+                        if (typeof v.luz === 'number' && v.luz >= 0 && ++cam.medidas >= 5) cam.luz = v.luz
                         if (Object.keys(cam.primeros).length > 300) { cam.primeros = {}; cam.movidos = {} }
                         for (let i = 0; i < L.length; i++) {
                             const o = L[i]
@@ -888,8 +1031,8 @@ Window {
                 }
                 Text {
                     anchors.centerIn: parent
-                    visible: !cam.seVe && cam.cuadros === cam.antes
-                    text: cam.url === '' ? '' : cam.fallo ? 'No conecta' : 'Conectando...'
+                    visible: !cam.seVe && cam.cuadros === cam.antes || cam.luz >= 0 && cam.luz < 8
+                    text: cam.url === '' ? '' : cam.luz >= 0 && cam.luz < 8 ? 'Sin cámara' : cam.fallo ? 'No conecta' : 'Conectando...'
                     color: 'white'
                     font.pixelSize: app.fs * 0.7
                     font.bold: true
@@ -918,6 +1061,18 @@ Window {
                     border.color: cam.alerta ? 'red' : cam.vigila ? 'yellow' : '#555'
                     border.width: cam.alerta ? 8 : 2
                 }
+                Rectangle {       // grabando
+                    visible: cam.ocupado
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: app.fs * 0.2
+                    width: app.fs * 0.8
+                    height: width
+                    radius: width / 2
+                    color: 'red'
+                    border.color: 'white'
+                    border.width: 2
+                }
                 MouseArea {
                     anchors.fill: parent
                     enabled: !app.explorar
@@ -936,7 +1091,7 @@ Window {
                     VideoOutput {
                         id: salidaGrande
                         anchors.fill: parent
-                        visible: app.pagina === 'ver' && app.grande !== ''
+                        visible: (app.pagina === 'ver' || app.pagina === 'video') && app.grande !== ''
                         fillMode: VideoOutput.PreserveAspectFit
                         Accessible.ignored: true
                     }
@@ -958,18 +1113,99 @@ Window {
             Accessible.ignored: true
         }
     }
-    MouseArea {       // acostado y en grande: un toque vuelve a la grilla
-        anchors.fill: parent
-        enabled: app.soloImagen && app.pagina === 'ver'
-        visible: enabled
-        onClicked: app.ir('inicio')
+    // En grande: deslizar para los costados cambia de cámara, con el dedo o con el mouse
+    MouseArea {
+        property real desde: 0
+        x: marco.x
+        y: marco.y
+        width: marco.width
+        height: marco.height
+        visible: app.pagina === 'ver' && marco.visible
+        enabled: visible && !app.explorar
+        preventStealing: true
+        onPressed: (m) => { desde = m.x }
+        onReleased: (m) => { if (Math.abs(m.x - desde) > width * 0.12) app.cambiarCamara(m.x < desde ? 1 : -1) }
+    }
+    component BotonVista: Rectangle {
+        id: boton
+        property string leyenda: ''
+        signal activado()
+        visible: app.pagina === 'ver' && marco.visible
+        width: app.fs * 2.2
+        height: app.fs * 2
+        color: 'black'
+        opacity: toque.pressed ? 0.5 : 1
+        border.color: 'white'
+        border.width: 3
+        radius: app.fs * 0.3
+        Accessible.role: Accessible.Button
+        Accessible.name: leyenda
+        Accessible.onPressAction: activado()
+        MouseArea { id: toque; anchors.fill: parent; enabled: !app.explorar; onClicked: boton.activado() }
+    }
+    BotonVista {      // arriba a la izquierda: volver
+        x: marco.x
+        y: marco.y
+        leyenda: 'Volver a todas las cámaras'
+        onActivado: app.atras()
+        Rectangle { color: 'white'; width: app.fs * 1.2; height: app.fs * 0.22; anchors.centerIn: parent }
+        Rectangle { color: 'white'; width: app.fs * 0.75; height: app.fs * 0.22; x: app.fs * 0.45; y: app.fs * 0.65; rotation: -45 }
+        Rectangle { color: 'white'; width: app.fs * 0.75; height: app.fs * 0.22; x: app.fs * 0.45; y: app.fs * 1.13; rotation: 45 }
+    }
+    BotonVista {      // arriba a la derecha: grabar
+        id: bGrabar
+        readonly property string paso: app.camActual ? app.camActual.estadoGrabar : ''
+        readonly property int segundos: paso !== '' ? app.camActual.grabador.segundos : 0
+        x: marco.x + marco.width - width
+        y: marco.y
+        width: tGrabar.visible ? tGrabar.implicitWidth + app.fs * 2.4 : app.fs * 2.2
+        leyenda: paso === '' ? 'Grabar' : 'Dejar de grabar'
+        onActivado: app.alternarGrabar()
+        Rectangle {       // redondo: grabar. Cuadrado: detener
+            x: app.fs * 0.5
+            anchors.verticalCenter: parent.verticalCenter
+            width: app.fs * 1.2
+            height: width
+            radius: bGrabar.paso === '' ? width / 2 : 0
+            color: 'red'
+        }
+        Text {
+            id: tGrabar
+            visible: bGrabar.paso !== ''
+            x: app.fs * 1.9
+            anchors.verticalCenter: parent.verticalCenter
+            text: bGrabar.paso === 'grabando' ? Math.floor(bGrabar.segundos / 60) + ':' + ('0' + bGrabar.segundos % 60).slice(-2) : bGrabar.paso === 'abriendo' ? 'Abriendo' : 'Guardando'
+            color: 'white'
+            font.pixelSize: app.fs
+            font.bold: true
+            Accessible.ignored: true
+        }
+    }
+    BotonVista {      // abajo a la derecha: que grabe sola o no
+        id: bAuto
+        readonly property bool puesto: app.grabaSola(app.actual)
+        x: marco.x + marco.width - width
+        y: marco.y + marco.height - height
+        width: tAuto.implicitWidth + app.fs
+        color: puesto ? 'white' : 'black'
+        leyenda: 'Grabar sola al detectar: ' + (puesto ? 'sí' : 'no')
+        onActivado: app.alternarAuto()
+        Text {
+            id: tAuto
+            anchors.centerIn: parent
+            text: bAuto.puesto ? 'AUTO: SÍ' : 'AUTO: NO'
+            color: bAuto.puesto ? 'black' : 'white'
+            font.pixelSize: app.fs
+            font.bold: true
+            Accessible.ignored: true
+        }
     }
     // El nombre de la cámara, abajo a la izquierda de la imagen. Al tocarlo se cambia
     Rectangle {
         visible: app.pagina === 'ver' && marco.visible
         x: marco.x
         y: marco.y + marco.height - height
-        width: Math.min(tNombre.implicitWidth + app.fs, marco.width)
+        width: Math.min(tNombre.implicitWidth + app.fs, marco.width - bAuto.width - app.fs * 0.5)
         height: tNombre.implicitHeight + app.fs * 0.6
         color: aNombre.pressed ? 'white' : 'black'
         border.color: 'white'

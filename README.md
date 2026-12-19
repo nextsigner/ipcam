@@ -13,7 +13,7 @@ Runik es una aplicación de Android que abre apps hechas en QML desde GitHub.
 2. Conectar el celular a la misma red Wi-Fi que el DVR.
 3. Abrir Runik, escribir `https://github.com/nextsigner/ipcam` y tocar **Actualizar**. La primera vez también descarga
    [runik-vision-plugin](https://github.com/nextsigner/runik-vision-plugin), el que reconoce. Hace falta la versión 1.1.0
-   o más nueva.
+   o más nueva, y para grabar la 1.2.0.
 4. Tocar **Cargar los datos del DVR**: tipo, IP, puerto, usuario y clave. El puerto es el
    **RTSP**, casi siempre 554, no el de la página web ni el del servidor. O copiar una dirección completa, como
    `rtsp://usuario:clave@192.168.1.50:554/cam/realmonitor?channel=1&subtype=0`, y tocar **Pegar una dirección completa**.
@@ -27,11 +27,26 @@ Los datos quedan guardados solo en el celular. **No escribir la clave en el cód
   diez segundos. También lo describe en voz alta: *"Vereda: una persona con una mochila, cerca, a la izquierda. Se acerca"*. Un auto que ya estaba estacionado no avisa.
 - Al ver una cámara en grande, su nombre aparece abajo a la izquierda. **Al tocarlo se cambia**, y los avisos usan ese nombre.
 - Al ver una cámara en grande avisa solo esa. Al volver, o al bloquear el celular, avisan todas.
+- **En grande**, en las esquinas de la imagen: la flecha vuelve, el botón rojo graba, el nombre se cambia y **AUTO** hace que esa
+  cámara se grabe sola cuando detecta algo. Deslizando para los costados se cambia de cámara y dice cuál es.
 - **Avisos**: elegir si avisa por personas, por vehículos o por los dos, qué cámaras avisan, y si vibra, si habla o las dos cosas.
   Las fotos quedan en `Documents/CamarasDVR`.
 - **Ajustes > Certeza mínima**: de 20 a 90 %, empieza en 35 %. Si no avisa, bajarla. Si avisa por cosas que no son, subirla. Mientras
   vigila, en la grilla se ve con qué porcentaje reconoce a cada uno.
 - Se puede bloquear el celular mientras vigila, pero no cerrar Runik. Gasta batería: conviene dejarlo enchufado.
+
+| Teclado | Qué hace |
+|---|---|
+| Escape | Lo mismo que el botón atrás de Android |
+| Flechas a los costados | Cambia de cámara, viendo una en grande. Saltea las que no tienen imagen |
+| Barra espaciadora | Empieza o termina de grabar la que se está viendo |
+
+### Grabaciones
+
+Quedan en `Documents/CamarasDVR`, en MP4 y sin sonido, y se ven en **Avisos > Videos grabados**. Se graba en la mejor calidad de la
+cámara y empieza uno o dos segundos después de pedirlo. Las automáticas duran mientras haya una persona a la vista, entre 20 segundos y
+3 minutos, hasta dos cámaras a la vez, y quedan las últimas 100. Las que se graban a mano no se borran solas. Hay que
+dejar que termine de guardar antes de cerrar Runik.
 
 Si en Runik está elegido el modo para no videntes, las opciones se escuchan al pasar un dedo y se eligen con doble toque
 lento. **¿Qué hay?** dice lo que se ve en una cámara. También funciona con TalkBack.
