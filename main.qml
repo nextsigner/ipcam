@@ -56,7 +56,8 @@ Window {
         property int puerto: 554
         property string usuario: 'admin'
         property string clave: ''
-        property int cantidad: 6
+        property int cantidad: 8
+        property string marca: 'Dahua'
         property string nombres: '{}'
         property string sinVigilar: ','           // cámaras que no avisan: ",2,5,"
         property string avisar: 'personas y vehículos'
@@ -64,13 +65,18 @@ Window {
         property string voz: ''                   // '': solo en el modo para no videntes
     }
     readonly property bool conVoz: cfg.voz === '' ? conVozSiempre : cfg.voz === 'si'
+    // Dónde está cada cámara en el DVR. c: cámara, desde 1. g: en grande
+    readonly property var marcas: [
+        { n: 'Dahua', es: /\/cam\/realmonitor/i, f: function (c, g) { return '/cam/realmonitor?channel=' + c + '&subtype=' + (g ? 0 : 1) } },
+        { n: 'Hikvision', es: /\/Streaming\/Channels\//i, f: function (c, g) { return '/Streaming/Channels/' + c + (g ? '01' : '02') } },
+        { n: 'h264/ch1', es: /\/h-?264\/ch/i, f: function (c, g) { return '/h264/ch' + c + '/' + (g ? 'main' : 'subs') + '/av_stream' } }]
     readonly property var cantidades: [1, 2, 4, 6, 8, 9, 16]
     readonly property var avisos: [
         { n: 'personas y vehículos', l: ['personas', 'vehiculos'] }, { n: 'solo personas', l: ['personas'] },
         { n: 'solo vehículos', l: ['vehiculos'] }]
     readonly property var campos: ({
-        ip: 'Dirección IP del DVR, por ejemplo 192.168.1.42',
-        puerto: 'Puerto. Casi siempre es 554',
+        ip: 'Dirección IP del DVR, por ejemplo 192.168.1.50',
+        puerto: 'Puerto RTSP. Casi siempre es 554. No es el de la página web ni el del servidor',
         usuario: 'Usuario del DVR',
         clave: 'Clave del DVR',
         nombre: 'Nombre de la cámara, por ejemplo Vereda' })
@@ -125,13 +131,15 @@ Window {
     function direccion(n, enGrande) {       // n: desde 0
         const c = encodeURIComponent
         return 'rtsp://' + c(cfg.usuario) + ':' + c(cfg.clave) + '@' + cfg.ip + ':' + cfg.puerto
-             + '/h264/ch' + (n + 1) + '/' + (enGrande ? 'main' : 'subs') + '/av_stream'
+             + (marcas.find(function (x) { return x.n === cfg.marca }) || marcas[0]).f(n + 1, enGrande)
     }
-    // De una dirección completa saca la IP, el puerto, el usuario y la clave
+    // De una dirección completa saca la marca, la IP, el puerto, el usuario y la clave
     function tomarDireccion(t) {
         const m = /^rtsp:\/\/(?:([^:@\/]*):(.*)@)?([A-Za-z0-9.-]+)(?::(\d+))?(?:\/|$)/i.exec(('' + t).trim())
         if (!m) return false
         const d = function (x) { try { return decodeURIComponent(x) } catch (e) { return x } }
+        const marca = marcas.find(function (x) { return x.es.test(t) })
+        if (marca) cfg.marca = marca.n
         cfg.ip = m[3]
         cfg.puerto = m[4] ? parseInt(m[4]) : 554
         if (m[1] !== undefined) { cfg.usuario = d(m[1]); cfg.clave = d(m[2]) }
@@ -309,6 +317,11 @@ Window {
             return { texto: 'Ajustes', opciones: o, volver: a('inicio') }
         }
         if (pagina === 'dvr') {
+            mas('Tipo: ' + cfg.marca, function () {
+                const i = marcas.findIndex(function (x) { return x.n === cfg.marca })
+                cfg.marca = marcas[(i + 1) % marcas.length].n
+                leer(cfg.marca)
+            })
             mas('IP: ' + (cfg.ip || 'falta'), function () { escribir('ip') })
             mas('Puerto: ' + cfg.puerto, function () { escribir('puerto') })
             mas('Usuario: ' + (cfg.usuario || 'falta'), function () { escribir('usuario') })
@@ -486,6 +499,7 @@ Window {
                 property int antes: 0
                 property int demora: 0            // revisiones seguidas sin imágenes nuevas
                 property bool seVe: false
+                property bool fallo: false        // el DVR no contestó o no dejó entrar
                 property bool alerta: false
                 visible: app.pagina === 'inicio'
                 x: (index % marco.columnas) * width
@@ -494,7 +508,7 @@ Window {
                 height: marco.height / marco.renglones
                 color: 'black'
 
-                onUrlChanged: { seVe = false; demora = 0; tConectar.interval = 100 + index * 300; tConectar.restart() }
+                onUrlChanged: { seVe = false; fallo = false; demora = 0; tConectar.interval = 100 + index * 300; tConectar.restart() }
                 Component.onCompleted: {
                     // Menos demora entre lo que pasa y lo que se ve
                     try { mp.playbackOptions.playbackIntent = PlaybackOptions.PlaybackIntent.LowLatencyStreaming } catch (e) { console.log('ipcam: ' + e) }
@@ -539,7 +553,7 @@ Window {
                     repeat: true
                     running: cam.url !== ''
                     onTriggered: {
-                        if (cam.cuadros !== cam.antes) { cam.demora = 0; cam.seVe = true }
+                        if (cam.cuadros !== cam.antes) { cam.demora = 0; cam.seVe = true; cam.fallo = false }
                         else if (++cam.demora >= 3) cam.seVe = false
                         cam.antes = cam.cuadros
                         if (cam.demora >= 5) cam.conectar()
@@ -552,7 +566,7 @@ Window {
                 MediaPlayer {
                     id: mp
                     videoOutput: salida
-                    onErrorOccurred: { cam.seVe = false; if (cam.url !== '') { tConectar.interval = 8000; tConectar.restart() } }
+                    onErrorOccurred: { cam.seVe = false; cam.fallo = true; if (cam.url !== '') { tConectar.interval = 8000; tConectar.restart() } }
                 }
                 VideoOutput {
                     id: salida
@@ -577,7 +591,7 @@ Window {
                 Text {
                     anchors.centerIn: parent
                     visible: !cam.seVe && cam.cuadros === cam.antes
-                    text: cam.url === '' ? '' : 'Conectando...'
+                    text: cam.url === '' ? '' : cam.fallo ? 'No conecta' : 'Conectando...'
                     color: 'white'
                     font.pixelSize: app.fs * 0.7
                     font.bold: true

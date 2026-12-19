@@ -14,8 +14,9 @@ Runik es una aplicación de Android que abre apps hechas en QML desde GitHub.
 3. Abrir Runik, escribir `https://github.com/nextsigner/ipcam` y tocar **Actualizar**. La primera vez también descarga
    [runik-vision-plugin](https://github.com/nextsigner/runik-vision-plugin), el que reconoce. Hace falta la versión 1.1.0
    o más nueva.
-4. Tocar **Cargar los datos del DVR**: IP, puerto, usuario y clave. O copiar una dirección completa, como
-   `rtsp://usuario:clave@192.168.1.50:554/h264/ch1/main/av_stream`, y tocar **Pegar una dirección completa**.
+4. Tocar **Cargar los datos del DVR**: tipo, IP, puerto, usuario y clave. El puerto es el
+   **RTSP**, casi siempre 554, no el de la página web ni el del servidor. O copiar una dirección completa, como
+   `rtsp://usuario:clave@192.168.1.50:554/cam/realmonitor?channel=1&subtype=0`, y tocar **Pegar una dirección completa**.
 
 Los datos quedan guardados solo en el celular. **No escribir la clave en el código**: el repositorio lo puede ver otra gente.
 
@@ -40,5 +41,16 @@ grande se ve con mpv, que recibe mejor el video por Wi-Fi. Es opcional.
 - Después de avisar por una persona en una cámara, espera 20 segundos para volver a avisar por otra en la misma. Igual con
   cada tipo de vehículo.
 - Funciona dentro de la red de la casa, no desde afuera.
-- Usa las direcciones `/h264/chN/subs/av_stream` para la grilla y `/h264/chN/main/av_stream` para verla en grande. Para un
-  DVR de otro tipo hay que cambiarlas en la función `direccion` de `main.qml`.
+- En la grilla usa la imagen chica de cada cámara (extra o substream), que tiene que estar activada en el DVR.
+
+## Tipos de DVR
+
+Se elige en **Ajustes > Datos del DVR > Tipo**. Al pegar una dirección completa se elige solo.
+
+| Tipo | Imagen chica | Imagen grande |
+|---|---|---|
+| Dahua | `/cam/realmonitor?channel=N&subtype=1` | `/cam/realmonitor?channel=N&subtype=0` |
+| Hikvision | `/Streaming/Channels/N02` | `/Streaming/Channels/N01` |
+| h264/ch1 | `/h264/chN/subs/av_stream` | `/h264/chN/main/av_stream` |
+
+Para otro, agregar un renglón a `marcas` en `main.qml`.
