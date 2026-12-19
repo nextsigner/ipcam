@@ -119,7 +119,7 @@ Window {
     Shortcut { sequence: 'Right'; enabled: app.pagina === 'ver' || app.conArchivo; onActivated: app.pasar(1) }
     Shortcut { sequence: 'Left'; enabled: app.pagina === 'ver' || app.conArchivo; onActivated: app.pasar(-1) }
     Shortcut { sequence: 'Space'; enabled: app.pagina === 'ver'; autoRepeat: false; onActivated: app.alternarGrabar() }
-    onClosing: (c) => { if (pagina !== 'inicio') { c.accepted = false; atras() } }
+    onClosing: (c) => { if (pagina !== 'inicio' || menuAbierto) { c.accepted = false; atras() } }
 
     // ---------- Plugins ----------
     function cargar() {
@@ -769,6 +769,9 @@ Window {
         tDecir.restart()
     }
     onAcostadoChanged: menuAcostado = false
+    // Acostado, el menú tapa las cámaras y se puede cerrar. Vertical está siempre a la vista
+    readonly property bool menuAbierto: menuAcostado && acostado && !conVozSiempre && hayDvr && acceso !== 'mal'
+    function salir() { Qt.quit() }
     function atras() { const f = contenido.volver; if (f) f() }
     function nombreFecha(archivo) {     // alerta_2026-12-19_01-45-10_persona_Cámara-1.jpg
         const m = /^alerta_\d+-(\d+)-(\d+)_(\d+)-(\d+)-\d+_([^_]+)(?:_(.+))?\.jpg$/.exec(archivo)
@@ -933,7 +936,6 @@ Window {
         }
         if (!hayDvr) mas('Cargar los datos del DVR', a('dvr'))
         else {
-            if (acostado && !conVozSiempre) mas('Ver las cámaras', function () { menuAcostado = false })
             if (acceso === 'mal') mas('Probar de nuevo', function () { probar(); leer('Probando') })
             mas('Vigilar: ' + siNo(vigilando), alternarVigilar)
             mas('Ver una cámara', a('lista'))
@@ -941,7 +943,8 @@ Window {
         }
         mas('Ajustes', a('ajustes'))
         return { texto: !hayDvr ? 'Cámaras. Faltan los datos del DVR' : acceso === 'mal' ? motivo : acceso === 'probando' ? 'Entrando al DVR...' : ultimaAlerta !== '' ? ultimaAlerta : vigilando ? (revisadas > 0 ? 'Vigilando. Imágenes revisadas: ' + revisadas : 'Empezando a vigilar...') : 'Cámaras',
-                 opciones: o, tVolver: 'Cerrar', volver: function () { Qt.quit() } }
+                 opciones: menuAbierto ? o.concat([{ t: 'Salir', f: salir }]) : o,
+                 tVolver: menuAbierto ? 'Cerrar el menú' : 'Salir', volver: menuAbierto ? function () { menuAcostado = false } : salir }
     }
     readonly property var filas: {
         const L = contenido.opciones
